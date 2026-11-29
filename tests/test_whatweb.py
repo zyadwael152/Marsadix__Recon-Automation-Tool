@@ -78,3 +78,18 @@ def test_only_http_urls_reach_the_command_line(monkeypatch):
     """A target that starts with '-' must never become a whatweb option."""
     monkeypatch.setattr("shutil.which", lambda name: None)       # nothing is started; the filter runs first
     assert asyncio.run(probe.run_whatweb(["--log-json=/tmp/x", "ftp://a", "-a 4"])) == []
+
+
+def test_whatweb_threads_follow_the_rate_limit_and_cap_at_40():
+    """The old formula divided the rate by 5 and capped at 10, so every scan ran at 10 threads."""
+    assert probe._whatweb_threads(50) == 40          # the default rate_limit: 40 threads, not 10
+    assert probe._whatweb_threads(10) == 10
+    assert probe._whatweb_threads(3) == 3
+    assert probe._whatweb_threads(None) == 10        # nothing configured: whatweb's own default
+    assert probe._whatweb_threads(1000) == probe.WHATWEB_MAX_THREADS
+
+
+def test_whatweb_threads_setting_wins_over_the_rate_limit():
+    assert probe._whatweb_threads(50, threads=7) == 7
+    assert probe._whatweb_threads(50, threads=0) == 40    # 0 means "not set"
+    assert probe._whatweb_threads(50, threads=-5) == 40

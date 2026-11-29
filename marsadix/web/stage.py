@@ -197,7 +197,10 @@ def run(ctx, *args, **kwargs) -> dict:
     # WhatWeb: a second opinion on the technologies of every live, in-scope URL.
     whatweb_by_url: Dict[str, list] = {}
     if live_urls:
-        for rec in asyncio.run(run_whatweb(live_urls, rate, timeout=ctx.config.tool_timeout)):
+        for rec in asyncio.run(run_whatweb(
+                live_urls, rate, timeout=ctx.config.tool_timeout,
+                threads=getattr(ctx.config, "whatweb_threads", 0) or None,
+                chunk_size=getattr(ctx.config, "whatweb_chunk", 0) or None)):
             if ctx.in_scope(rec["url"]):          # whatweb follows redirects: keep only in-scope answers
                 whatweb_by_url[_canonical(rec["url"])] = fingerprint.parse_whatweb(rec["plugins"])
     for r in live:

@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from contextlib import suppress
 from typing import List, Optional, Set
 from dataclasses import dataclass
@@ -326,7 +327,22 @@ async def run_httpx(domains: List[str], rate_limit: Optional[int] = None,
 
 
 WHATWEB_AGGRESSION = "1"          # 1 = stealthy: one request per target. 3+ makes extra requests per plugin.
-WHATWEB_CHUNK = 40                # targets per whatweb process (they are passed as arguments)
+WHATWEB_MAX_THREADS = 40          # upper bound for one whatweb process (see _whatweb_threads)
+WHATWEB_CHUNK = 120               # targets per whatweb process (they are passed as arguments)
+
+
+def _whatweb_threads(rate_limit: Optional[int] = None, threads: Optional[int] = None) -> int:
+    """
+    Threads for ONE whatweb process.
+
+    An explicit setting (config.toml `whatweb_threads`, or the `threads` argument) wins.
+    Otherwise: one thread per requested req/s, capped at WHATWEB_MAX_THREADS. WhatWeb has no
+    requests-per-second flag, so the thread count is the only handle on its speed. The old
+    formula divided the rate by 5 and capped at 10, which pinned every scan at 10 threads.
+    """
+    if threads and int(threads) > 0:
+        return max(1, int(threads))
+    return max(1, min(WHATWEB_MAX_THREADS, int(rate_limit or 10)))
 
 
 def parse_whatweb_output(text: str) -> List[dict]:
@@ -368,13 +384,16 @@ def parse_whatweb_output(text: str) -> List[dict]:
 
 
 async def run_whatweb(urls: List[str], rate_limit: Optional[int] = None,
-                      timeout: int = 300) -> List[dict]:
+                      timeout: int = 300, threads: Optional[int] = None,
+                      chunk_size: Optional[int] = None) -> List[dict]:
     """
     Fingerprint live web servers with WhatWeb. Sends traffic to the target: active mode only.
 
     Returns [{"url", "status_code", "ip", "plugins"}], one per answered URL (see parse_whatweb_output).
-    WhatWeb has no requests-per-second option; --max-threads is derived from the rate limit
-    (about one thread per 5 req/s, at most 10), so this is a rough bound, like the other tools'.
+    WhatWeb has no requests-per-second option; --max-threads comes from `threads` when set,
+    otherwise from the rate limit (one thread per req/s, at most WHATWEB_MAX_THREADS). The URLs
+    go to whatweb `chunk_size` at a time, and every finished chunk logs how far the run is and
+    roughly how long is left, so a large target does not look like a hang.
     """
     import shutil
 
@@ -386,11 +405,15 @@ async def run_whatweb(urls: List[str], rate_limit: Optional[int] = None,
         toolstatus.record("whatweb", "missing")
         return []
 
-    threads = max(1, min(10, int(rate_limit or 10) // 5))
-    logger.info("[*] Running whatweb on %d live URL(s) (%d thread(s))...", len(targets), threads)
+    threads = _whatweb_threads(rate_limit, threads)
+    size = max(1, int(chunk_size or WHATWEB_CHUNK))
+    n_chunks = (len(targets) + size - 1) // size
+    logger.info("[*] Running whatweb on %d live URL(s) (%d thread(s), %d per chunk, %d chunk(s))...",
+                len(targets), threads, size, n_chunks)
     results: List[dict] = []
-    for i in range(0, len(targets), WHATWEB_CHUNK):
-        chunk = targets[i:i + WHATWEB_CHUNK]
+    started = time.monotonic()
+    for index, i in enumerate(range(0, len(targets), size), start=1):
+        chunk = targets[i:i + size]
         try:
             process = await asyncio.create_subprocess_exec(
                 "whatweb", "-q", "--no-errors", "--color=never", "-a", WHATWEB_AGGRESSION,
@@ -415,7 +438,14 @@ async def run_whatweb(urls: List[str], rate_limit: Optional[int] = None,
             logger.error("[-] whatweb failed: %s", e)
             toolstatus.record("whatweb", "failed", type(e).__name__)
 
-    logger.info("[+] whatweb fingerprinted %d URL(s).", len(results))
+        # Progress after every chunk: without it a slow target is indistinguishable from a hang.
+        done = min(i + size, len(targets))
+        elapsed = time.monotonic() - started
+        eta = (elapsed / done) * (len(targets) - done) if done else 0.0
+        logger.info("[*] whatweb: %d/%d URL(s) done (chunk %d/%d, %.0fs elapsed, ~%.0fs left, %d answered)",
+                    done, len(targets), index, n_chunks, elapsed, eta, len(results))
+
+    logger.info("[+] whatweb fingerprinted %d URL(s) in %.0fs.", len(results), time.monotonic() - started)
     return results
 
 

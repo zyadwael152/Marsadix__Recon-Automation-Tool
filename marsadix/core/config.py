@@ -74,6 +74,8 @@ class Config:
     rate_limit: int = 50          # requests/second handed to the tools
     tool_timeout: int = 600       # hard upper bound (seconds) for ANY single external tool
     max_concurrent_tools: int = 8  # external tool processes allowed to run at the same time
+    whatweb_threads: int = 0      # whatweb threads per process; 0 = one per req/s, max 40
+    whatweb_chunk: int = 120      # URLs handed to one whatweb process
     parallel_stages: bool = True   # run independent stages (web + ports) side by side (C5b)
     scan_mode: str = "passive"    # passive | active                        (C15)
     allow_injection: bool = False  # explicit opt-in for injection checks   (A5)
@@ -113,6 +115,10 @@ class Config:
             raise ConfigError("tool_timeout must be >= 1")
         if self.max_concurrent_tools < 1:
             raise ConfigError("max_concurrent_tools must be >= 1")
+        if self.whatweb_threads < 0:
+            raise ConfigError("whatweb_threads must be >= 0 (0 = derived from rate_limit)")
+        if self.whatweb_chunk < 1:
+            raise ConfigError("whatweb_chunk must be >= 1")
         self.scan_mode = normalize_mode(self.scan_mode)     # old config.toml values still work
         if self.scan_mode not in SCAN_MODES:
             raise ConfigError(f"scan_mode must be one of {SCAN_MODES}")

@@ -146,7 +146,7 @@ def _no_real_dns_in_tests(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_real_whatweb(monkeypatch):
     """Tests must never launch the real whatweb (it would send traffic to the hosts the fakes 'found')."""
-    async def fake(urls, rate_limit=None, timeout=None):
+    async def fake(urls, rate_limit=None, timeout=None, **kwargs):
         return []
     monkeypatch.setattr("marsadix.web.stage.run_whatweb", fake)
 

@@ -27,7 +27,7 @@ def _ctx(conn, tmp_path):
 
 @pytest.fixture
 def fakes(monkeypatch):
-    seen = {"whatweb": []}
+    seen = {"whatweb": [], "kwargs": []}
 
     async def fake_httpx(hosts, rate_limit=None, timeout=None):
         return [{"url": f"https://{h}", "status_code": 200, "webserver": "nginx", "tech": ["Nginx"]} for h in hosts]
@@ -38,8 +38,9 @@ def fakes(monkeypatch):
     async def fake_gau(domain, timeout=180):
         return None
 
-    async def fake_whatweb(urls, rate_limit=None, timeout=None):
+    async def fake_whatweb(urls, rate_limit=None, timeout=None, **kwargs):
         seen["whatweb"].append(list(urls))
+        seen["kwargs"].append(kwargs)
         plugins = {"HTTPServer": {"string": ["nginx/1.18.0 (Ubuntu)"]}, "PHP": {"version": ["8.1.2"]},
                    "Title": {"string": ["x"]}}
         return ([{"url": u + "/", "status_code": 200, "ip": None, "plugins": plugins} for u in urls]
@@ -69,3 +70,12 @@ def test_whatweb_is_not_asked_in_passive_mode(conn, tmp_path, fakes):
     ctx.scan.mode = ScanMode("passive")
     web_stage.run(ctx)
     assert fakes["whatweb"] == []
+
+
+def test_whatweb_threads_and_chunk_come_from_the_config(conn, tmp_path, fakes):
+    """config.toml whatweb_threads / whatweb_chunk reach run_whatweb instead of the old fixed 10 threads."""
+    ctx = _ctx(conn, tmp_path)
+    ctx.config.whatweb_threads = 25
+    ctx.config.whatweb_chunk = 500
+    web_stage.run(ctx)
+    assert fakes["kwargs"][0] == {"threads": 25, "chunk_size": 500}
