@@ -15,7 +15,7 @@
 
 ## 📍 Current status
 
-This is an active student project. The **core engine** (scope enforcement, scan pipeline, scan-to-scan diffing, asset-change alerts, HTML/JSON reporting, OWASP Top 10 coverage mapping, knowledge graph) is implemented and tested, as are the **recon, web-surface and port/service stages**. The **ASM/Nuclei detection stage and the CVE monitor** are still being built — see the [Roadmap](#️-roadmap) for exactly what's done.
+This is an active student project. The **core engine** (scope enforcement, scan pipeline, scan-to-scan diffing, asset-change alerts, HTML/JSON reporting, OWASP Top 10 coverage mapping, knowledge graph) is implemented and tested, as are the **recon, web-surface and port/service stages**. The **ASM detection stage** (Nuclei plus custom detection skills) and the **CVE monitor** (NVD + CISA KEV + EPSS matching, Discord and Telegram alerts, background mode) are implemented and tested too. Still missing: public email collection, email and generic-webhook alert channels, OpenVAS and the misconfiguration pattern hunter. See the [Roadmap](#️-roadmap) for exactly what's done.
 
 ## ⚡ Overview
 
@@ -48,6 +48,7 @@ Security assessments usually mean running several tools and manually stitching t
 | 🛡️ **Safe verification** Validate findings with non-destructive checks, without exploitation — every finding carries `exploited: false`. | 🔁 **Scan diffing** Compare scan history to identify new assets, ports, technologies and findings. |
 | 🔔 **CVE monitor** Match newly published CVEs against stored technologies and send alerts. | 📄 **Unified reports** Prioritized, filterable HTML report (Triage and Engagement views) plus machine-readable JSON. |
 | 🧭 **OWASP Top 10 mapping** Every finding is tagged with its OWASP Top 10 (2021) category; the report shows how much of the Top 10 was actually tested. | 🕸️ **Knowledge Graph** Link assets, services, technologies and CVEs together so questions like "what else shares this IP?" have an answer, not just a list. |
+| 📡 **Certificate Transparency monitoring** Stream CT logs for a target (`marsadix ct-monitor`) and catch a new subdomain as it appears. | 🔔 **Instant asset alerts** New subdomains and newly opened ports go to Discord and Telegram the moment they are found, not batched into the next cycle. |
 
 ## 🔬 How it works
 
@@ -56,7 +57,7 @@ flowchart TD
     A(["🎯 Authorized target + scope"]) --> B["1. Passive recon"]
     B --> C["2. Resolve assets, check CDN, filter scope"]
     C --> D["3. Active recon"]
-    D --> E["4. Collect URLs, JS files, endpoints, technologies, emails"]
+    D --> E["4. Collect URLs, JS files, endpoints, technologies"]
     E --> F{"New in-scope assets found?"}
     F -- "Yes (within depth limit)" --> C
     F -- "No" --> G["5. Service/technology-to-CVE correlation"]
@@ -81,7 +82,6 @@ flowchart TD
 | Services | Open ports, service names and versions, banners |
 | Technologies | Web servers, frameworks, CMS, JavaScript libraries and their versions where detectable |
 | Web surface | URLs (including archived ones), JavaScript files, endpoints and parameters found in JS and crawling |
-| People data | Public email addresses (public sources only, see the privacy note below) |
 
 ### Recursive recon, safely
 
@@ -124,7 +124,7 @@ Reconnaissance is usually a one-time snapshot, but new vulnerabilities are publi
 1. During scans, Marsadix stores each asset with its detected technology, version (when available) and confidence.
 2. A periodic job fetches newly published or updated CVEs from public sources such as the **NVD API** and **CISA KEV** (and optionally other advisory databases).
 3. New CVEs are matched against the stored technologies (CPE matching).
-4. When a match is found, an alert is sent through a configured channel (planned: Telegram, Discord, email or webhook).
+4. When a match is found, an alert goes to Discord and Telegram. Email and a generic webhook are still planned.
 
 Alerts carry the **confidence level** of the match and a priority based on severity and known-exploitation status, so a technology detected without an exact version does not create the same urgency as a confirmed version match.
 
@@ -139,7 +139,7 @@ Each scan is stored, and Marsadix compares it with previous ones to answer: *wha
 - **Scope filtering:** targets and every newly discovered asset are validated against the authorized scope before active scanning.
 - **CDN and shared-hosting awareness:** a CDN or hosting provider's IP is never treated as permission to scan unrelated assets, and ASN ownership is checked rather than assumed.
 - **Verify-only approach:** no exploitation is performed by the tool.
-- **Passive by default:** `--mode passive` (the default) sends no traffic to the target; `standard` and `full` require an explicit `--scope`, and injection-style checks additionally require `--allow-injection`.
+- **Passive by default:** `--mode passive` (the default) sends no traffic to the target; `--mode active` requires an explicit `--scope` and runs the HTTP probe, crawling, port scan, Nuclei and the custom checks. Injection-style checks additionally require `--allow-injection`. The old mode names `standard` and `full` still work and mean `active`.
 - **Configurable rates:** request rates are adjustable to reduce load on target systems.
 - **Evidence-driven output:** uncertainty is communicated instead of treating every match as confirmed.
 - **Privacy:** email addresses are personal data. Collect them from public sources only, store the minimum needed, and do not publish them in reports or repositories.
@@ -178,12 +178,22 @@ marsadix benchmark detection dvwa.lab --truth benchmarks/truth/dvwa.example.json
 marsadix graph example.com
 marsadix snapshots example.com
 
+# Standalone web-surface pipeline (archived URLs, crawling, JS endpoints) on an existing scan
+marsadix-web-recon run example.com --scope scope.txt --mode active
+
 # Stream Certificate Transparency logs for new subdomains
 marsadix ct-monitor example.com
 
 # Check new CVEs against stored technologies and send alerts
-# (the monitor module is not implemented yet; exits 3 with a clear message)
-marsadix monitor --dry-run
+marsadix monitor --dry-run           # one cycle, sends nothing
+marsadix monitor --once              # one cycle, sends alerts
+marsadix monitor                     # repeat every --interval-hours (default 0.5 = 30 minutes)
+
+# Run the CVE monitor and the CT monitor in the background
+marsadix monitor start               # every target in the database
+marsadix monitor start 0xnull.site   # one target's CT logs only
+marsadix monitor status
+marsadix monitor stop
 
 # Check whether hosts fall inside an authorized scope file
 marsadix scope scope.txt dev.example.com api.example.com
@@ -194,22 +204,22 @@ marsadix doctor
 
 Every scan is scope-checked before anything runs, is stored so it can be diffed against later scans, and automatically raises an alert the moment a new subdomain or newly opened port appears (deduplicated, so re-running never re-sends the same alert).
 
-## 🧰 Planned technology stack
+## 🧰 Technology stack
 
-These are candidate building blocks from the project plan; integrations may change after evaluation.
+What the tool actually uses today. Rows marked as future integrations are not wired in yet.
 
-| Purpose | Candidate tools / sources |
+| Purpose | What is used |
 | --- | --- |
 | Passive discovery | [Subfinder](https://github.com/projectdiscovery/subfinder), [OWASP Amass](https://github.com/owasp-amass/amass), [crt.sh](https://crt.sh/), [Wayback Machine](https://web.archive.org/) |
 | DNS / resolution | [dnsx](https://github.com/projectdiscovery/dnsx), CDN detection, ASN ownership lookup |
 | Ports / services | [Naabu](https://github.com/projectdiscovery/naabu), [Nmap](https://nmap.org/), [httpx](https://github.com/projectdiscovery/httpx) |
-| URLs / JS / endpoints | [gau](https://github.com/lc/gau) for passive archived URLs (scope-filtered and stored in `web_items`); [katana](https://github.com/projectdiscovery/katana) for active crawling in `full` mode; JavaScript endpoint extractors such as [jsluice](https://github.com/BishopFox/jsluice) or LinkFinder remain future integrations |
-| Technology detection | httpx technology detection, Wappalyzer-style rules, [retire.js](https://retirejs.github.io/retire.js/) data for JavaScript libraries |
-| Emails (public sources) | [theHarvester](https://github.com/laramies/theHarvester) or similar OSINT sources |
+| URLs / JS / endpoints | [gau](https://github.com/lc/gau) for passive archived URLs (scope-filtered and stored in `web_items`); [katana](https://github.com/projectdiscovery/katana) for active crawling in `active` mode; JavaScript endpoint extractors such as [jsluice](https://github.com/BishopFox/jsluice) or LinkFinder remain future integrations |
+| Technology detection | httpx technology detection and WhatWeb (`marsadix/web/probe.py`); Wappalyzer-style rules and [retire.js](https://retirejs.github.io/retire.js/) data are future integrations |
+| Emails (public sources) | planned: [theHarvester](https://github.com/laramies/theHarvester) or similar OSINT sources |
 | Web verification | [Nuclei](https://github.com/projectdiscovery/nuclei) |
 | CVE data | [NVD](https://nvd.nist.gov/), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), CPE matching, SearchSploit database |
 | Optional network scanner | [OpenVAS / Greenbone](https://www.greenbone.net/) |
-| Storage / reporting | Python, Jinja2, SQLite and/or JSON |
+| Storage / reporting | Python, SQLite, JSON, CSV, SARIF and a self-contained HTML report |
 | Packaging | Docker |
 
 ## 📈 Reports
@@ -222,7 +232,7 @@ The intended output helps answer:
 - Which results are possible matches versus safely confirmed issues?
 - What changed since the previous scan?
 
-**Outputs:** a readable, filterable HTML report, structured JSON results and scan-to-scan differences. CVE alerts are planned with the monitor module.
+**Outputs:** a readable, filterable HTML report (Triage and Engagement views), JSON, CSV, SARIF and PDF exports, scan-to-scan differences, and CVE / new-asset / new-port alerts to Discord and Telegram.
 
 ## 🔎 Related projects
 
@@ -248,7 +258,7 @@ The differences this project aims for are the combination of recursive recon wit
 - [x] Docker packaging
 - [x] Schema-version check with an actionable error message instead of a raw SQL error
 - [x] Knowledge Graph (link assets/services/technologies/CVEs; "what else shares this?" queries)
-- [x] `--mode passive/standard/full` enforcement and an explicit opt-in flag for injection checks
+- [x] `--mode passive/active` enforcement (the old `standard`/`full` names still work) and an explicit opt-in flag for injection checks
 - [x] CSV, SARIF 2.1.0 and PDF report export (`marsadix report --format ...`)
 - [x] Benchmark commands: recon (subfinder vs Marsadix) and detection (Detection Rate / Precision against a labeled lab target)
 - [x] Web and port stages run side by side (`parallel_stages`)
@@ -263,9 +273,12 @@ The differences this project aims for are the combination of recursive recon wit
 - [x] Permutation (alterx/dnsgen) and DNS bruteforcing with wildcard filtering
 - [x] Collection of URLs, JavaScript files, endpoints and technologies
 - [ ] Public email collection
-- [ ] Web checks using Nuclei (takeover, exposures, CVE templates) plus custom detection skills (XSS, SQLi, SSTI...) sourced from documented methodologies (PortSwigger, PayloadsAllTheThings, OWASP Testing Guide)
-- [ ] CVE monitor: NVD + CISA KEV sync, EPSS scoring, CPE matching
-- [ ] Alert delivery: Discord, Telegram, email, generic webhook
+- [x] Web checks using Nuclei (takeover, exposures, CVE templates) plus custom detection skills (XSS, SQLi, SSTI...) sourced from documented methodologies (PortSwigger, PayloadsAllTheThings, OWASP Testing Guide)
+- [x] CVE monitor: NVD + CISA KEV sync, EPSS scoring, CPE matching
+- [x] Alert delivery: Discord and Telegram (CVE alerts plus instant new-asset and new-port alerts)
+- [ ] Alert delivery: email and generic webhook
+- [x] CT log monitoring (`marsadix ct-monitor`, source from `CERTSTREAM_URL`) with instant new-subdomain alerts
+- [x] Background monitoring (`marsadix monitor start / status / stop`): the CVE monitor plus one CT monitor per target
 
 ### Stretch goals
 
@@ -276,11 +289,21 @@ The differences this project aims for are the combination of recursive recon wit
 - [x] Attack Path Time Machine (`marsadix timemachine` in the terminal and a chart in the HTML report)
 - [ ] Misconfiguration Pattern Hunter (cluster related findings into one root-cause issue instead of listing each separately)
 
+## ⚠️ Known limits
+
+- **Nuclei covers the first 50 origins** of a scan (`nuclei_max_targets` in `marsadix/asm/config.py`). On a large target most hosts are not template-scanned.
+- **`cve_verify` covers 2 CVEs** (`CVE_RANGES` in `marsadix/asm/cve_verify.py`). Everything else depends on the Nuclei templates.
+- **Version detection often fails behind a CDN**, so CVE matching for those assets stays low-confidence. The alert says "version not detected - low confidence, verify manually" instead of guessing.
+- **Origin-IP discovery is heuristic** (`marsadix/recon/origin.py`): candidates only, never authoritative.
+- **No public email collection yet.**
+- **The CT monitor needs a CertStream server.** `CERTSTREAM_URL` in `.env` (default `ws://localhost:8080/`) points at a self-hosted certstream-server-go. With no server reachable, each CT monitor stops after 5 failed reconnects instead of looping forever.
+- **whatweb is the slowest web-stage step** on large targets. `whatweb_threads` and `whatweb_chunk` in `config.toml` control how many URLs it runs at once and how many go to one process.
+
 ## 🧪 Testing & evaluation
 
 The core engine is covered by an automated test suite (`python -m pytest -q`) that runs on every change — no real network calls, no external tools required to run it.
 
-Planned testing environments for the discovery/detection modules, once written, include:
+The discovery and detection modules are exercised against:
 
 - Local labs such as [OWASP Juice Shop](https://github.com/juice-shop/juice-shop) and [DVWA](https://github.com/digininja/DVWA).
 - Personal lab infrastructure.
@@ -309,11 +332,13 @@ cp .env.example .env        # fill in whichever API keys you have; empty ones ar
 marsadix doctor             # check which external tools are found
 marsadix scan example.com --scope scope.txt
 marsadix report example.com --out output
+marsadix monitor start      # CVE + CT monitoring in the background (CT needs CERTSTREAM_URL in .env)
 ```
 
 ## 🔑 API keys and secrets
 
 - **Where:** in a `.env` file next to where you run Marsadix (`cp .env.example .env`), or as real environment variables (CI, `docker run --env-file .env`). **Never** in `config.toml`, the code, or git. `.env` is git-ignored.
+- **CT monitor:** `CERTSTREAM_URL` is not a secret, it is the websocket address of a certstream server (default `ws://localhost:8080/`).
 - **Key formats:** The keys are the plain key value. A 401/403 in the log means the provider rejected the key or your plan does not include the requested API; a 429 means rate limited.
 - **How the code gets them:** `core/config.py` reads them once into the `Config` object inside the Marsadix process. Real environment variables win over `.env`. A key left empty means that source is skipped, never an error.
 - **What external tools see:** nothing by default. Every tool Marsadix starts (subfinder, nmap, katana ...) gets a minimal environment (`core/childenv.py`), not the parent's. A tool that really needs a key receives only that key (chaos gets `PDCP_API_KEY`). HTTP data sources (VirusTotal, AlienVault OTX ...) are called from inside Marsadix, which sends the key as a header.
