@@ -1,5 +1,6 @@
 import asyncio
 import dataclasses
+import ipaddress
 import logging
 from .discovery import discover_subdomains
 from .resolver import filter_active_subdomains
@@ -36,6 +37,16 @@ def _extract_api_keys(ctx) -> dict:
             "alienvault": get("otx_api_key"),
         }
     return {}
+
+
+def _is_local_or_ip_target(target: str) -> bool:
+    """True for an IP literal or a dotless host name such as localhost."""
+    host = (target or "").strip().strip("[]").rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return "." not in host
 
 
 def _make(cls, **kw):
@@ -102,7 +113,13 @@ def run(ctx, *args, **kwargs) -> dict:
 
     # 1. Discover subdomains (R1-R3 & R12 Recursion) 🆕
     max_depth = getattr(cfg, "max_depth", 1) # Default depth is 1
-    raw_results = discover_subdomains(target, api_keys, max_depth=max_depth)
+    if _is_local_or_ip_target(target):
+        # An IP or a dotless name (localhost) has no subdomains. Asking public
+        # services about it only returns other people's names.
+        logger.info("[*] local/IP target: skipping external discovery.")
+        raw_results = {target: ["manual"]}
+    else:
+        raw_results = discover_subdomains(target, api_keys, max_depth=max_depth)
 
     # 2. R5 + R6: Permutations and Bruteforce
     if allows_active:
