@@ -3,7 +3,7 @@ import dataclasses
 import ipaddress
 import logging
 from .discovery import discover_subdomains
-from .resolver import filter_active_subdomains
+from .resolver import filter_active_subdomains, _lookup_all
 from .coverage import log_missing_asset_hunter
 from .confidence import compute_source_confidence
 from .cdn_asn import lookup_cdn_asn
@@ -47,6 +47,17 @@ def _is_local_or_ip_target(target: str) -> bool:
         return True
     except ValueError:
         return "." not in host
+
+
+async def _resolve_local(candidates: dict) -> dict:
+    """Resolve an IP literal or localhost with the OS resolver (no DNS query, no dnsx)."""
+    active = {}
+    for host, sources in candidates.items():
+        ips = await _lookup_all(host)
+        if ips:
+            active[host] = {"sources": sources, "ip": ips[0], "ips": ips, "cname": []}
+    logger.info("[+] Local resolution complete. Active hosts: %d / %d", len(active), len(candidates))
+    return active
 
 
 def _make(cls, **kw):
@@ -128,8 +139,12 @@ def run(ctx, *args, **kwargs) -> dict:
         logger.info("[-] Skipping permutations / DNS bruteforce (passive mode).")
 
     # 3. R7: Resolve
-    active_results = asyncio.run(
-        filter_active_subdomains(raw_results, domain=target, rate_limit=dns_rate))
+    if _is_local_or_ip_target(target):
+        # dnsx only answers public DNS names; an IP literal or localhost has no record there.
+        active_results = asyncio.run(_resolve_local(raw_results))
+    else:
+        active_results = asyncio.run(
+            filter_active_subdomains(raw_results, domain=target, rate_limit=dns_rate))
 
     if not (hasattr(ctx, "conn") and hasattr(ctx, "scan")):
         return {"subdomains": {host: info["sources"] for host, info in active_results.items()}, "web": {}}
