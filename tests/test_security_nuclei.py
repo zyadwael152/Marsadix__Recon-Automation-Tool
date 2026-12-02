@@ -140,6 +140,28 @@ def test_nuclei_parses_groups_and_drops_out_of_scope(monkeypatch, no_dns):
     assert "-ni" in command and "-dr" in command
 
 
+def test_nuclei_stats_and_stderr_survive_and_a_skipped_host_is_flagged(monkeypatch, no_dns):
+    """nuclei exits 0 with empty stdout when it skips an unresponsive host: the stats line must survive."""
+    cfg = Member2Config(archive_sources=(), nuclei_tags=("takeover",))
+    resolver = type("Resolver", (), {"path": lambda self, name: "/bin/nuclei"})()
+    stats = json.dumps({"requests": "124", "total": "1128", "percent": "10",
+                        "errors": "101", "matched": "0", "templates": "1233"})
+
+    async def fake_run_tool(name, executable, argv, *, input_text=None, timeout=300):
+        return ToolExecution(name="nuclei", argv=[executable, *argv],
+                             stdout="", stderr=stats, returncode=0)
+
+    monkeypatch.setattr(nuclei_module, "run_tool", fake_run_tool)
+    batch = asyncio.run(run_nuclei(["https://example.com"], 12, "example.com",
+                                   cfg, resolver, _enforcer("example.com")))
+    assert batch.findings == []
+    details = batch.outcome.details
+    assert details["stats"]["requests"] == "124" and details["stats"]["errors"] == "101"
+    assert details["host_may_be_unresponsive"] is True
+    assert "1233" in details["stderr"]                        # the raw stats line is kept, not dropped
+    assert "-stats-json" in batch.outcome.command
+
+
 def test_nuclei_disabled_is_a_skip(no_dns):
     cfg = Member2Config(archive_sources=(), nuclei_enabled=False)
     resolver = type("Resolver", (), {"path": lambda self, name: "/bin/nuclei"})()

@@ -75,6 +75,16 @@ def _run_nuclei_stage(ctx) -> dict:
         (batch.outcome.status if batch.outcome else "unknown"),
         len(batch.findings), saved,
     )
+    details = (outcome or {}).get("details") or {}
+    stats = details.get("stats") or {}
+    if stats:                                            # "ok, 0 findings" must not hide a skipped host
+        log.info(
+            "ASM Nuclei run detail: %s/%s request(s) (%s%%), %s error(s), %s match(es)%s",
+            stats.get("requests"), stats.get("total"), stats.get("percent"),
+            stats.get("errors"), stats.get("matched"),
+            "; the host was probably skipped as unresponsive"
+            if details.get("host_may_be_unresponsive") else "",
+        )
     return {
         "asm": {
             "engine": "nuclei",

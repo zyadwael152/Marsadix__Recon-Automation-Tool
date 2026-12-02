@@ -63,6 +63,8 @@ def _txt(d: DnsClient, name: str) -> Optional[List[str]]:
 @registry.register_handler("email-security")
 def probe_email_security(d: DnsClient, t: Target) -> List[Finding]:
     zone = t.host
+    if netguard.is_ip(zone):
+        return []                                        # SPF/DMARC/MTA-STS describe a mail domain, not an IP literal
     txt = _txt(d, zone)
     if txt is None:
         return []                                        # no resolver answered: cannot conclude anything

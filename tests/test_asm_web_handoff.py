@@ -55,7 +55,8 @@ def test_asm_receives_scoped_web_endpoints_and_preserves_paths(tmp_path, monkeyp
     result = asm_stage.run(ctx)
 
     assert result["asm"]["status"] == "ok"
-    assert "https://api.example.com/" in captured["targets"]
+    assert "https://api.example.com" in captured["targets"]      # trailing slash stripped: nuclei would join "//path"
+    assert not any(target.endswith("/") for target in captured["targets"])
     assert "https://api.example.com/admin/login" in captured["targets"]
     assert "https://api.example.com/assets/app.js" in captured["targets"]
     assert not any("evil.test" in target or "dev.example.com" in target

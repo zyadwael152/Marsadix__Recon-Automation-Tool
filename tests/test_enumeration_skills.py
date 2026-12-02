@@ -244,6 +244,12 @@ def test_dmarc_p_none_is_info_and_spf_neutral_is_low(make_dns):
     assert sev == {"SPF is neutral (?all)": "low", "DMARC policy is p=none (monitoring only)": "info"}
 
 
+def test_email_security_is_not_asked_about_an_ip_literal(make_dns):
+    """An IP target has no SPF/DMARC: asking produced false findings on 127.0.0.1."""
+    s = make_dns({("127.0.0.1", "TXT"): ["v=spf1 +all"], ("127.0.0.1", "MX"): ["10 mail.127.0.0.1"]})
+    assert enum_dns.probe_email_security(s.client(), _t("127.0.0.1")) == []
+
+
 def test_no_resolver_answer_means_no_conclusion_at_all():
     d = DnsClient(None, rate_limit=1000, timeout=0.3, resolvers=[("127.0.0.1", 9)])
     assert enum_dns.probe_email_security(d, _t()) == [] and enum_dns.probe_wildcard(d, _t()) == []

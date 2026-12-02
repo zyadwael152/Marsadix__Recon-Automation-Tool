@@ -30,7 +30,7 @@ from marsadix.skills import get_skill
 # package.  The Nuclei engine itself is owned and invoked exclusively by ASM.
 from .config import ASMConfig
 from .errors import (
-    TOOL_FAILED, TOOL_MISSING, TOOL_SKIPPED, ToolOutcome, elapsed_ms,
+    TOOL_FAILED, TOOL_MISSING, TOOL_SKIPPED, ToolOutcome, elapsed_ms, redact,
 )
 from .scope import ScopeEnforcer
 from .runtime import ToolResolver, run_tool
@@ -163,6 +163,33 @@ def _record_to_finding(record: dict, scan_id: int, target: str,
     return finding, group
 
 
+def _stats_from_stderr(stderr: str) -> Optional[dict]:
+    """The last JSON stats line nuclei wrote (it prints one every -si seconds)."""
+    for line in reversed((stderr or "").splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and "requests" in record:
+            return record
+    return None
+
+
+def _looks_unresponsive(stats: Optional[dict], matched: int) -> bool:
+    """A host nuclei marked unresponsive exits 0 with no output: many errors, few requests."""
+    if not stats or matched:
+        return False
+    try:
+        errors = int(stats.get("errors") or 0)
+        requests_made = int(stats.get("requests") or 0)
+    except (TypeError, ValueError):
+        return False
+    return errors > 0 and requests_made > 0 and errors * 2 >= requests_made
+
+
 def _parse_targets(targets: Iterable[str], enforcer: ScopeEnforcer,
                    limit: int) -> list[str]:
     selected: dict[str, str] = {}
@@ -182,10 +209,16 @@ def _parse_targets(targets: Iterable[str], enforcer: ScopeEnforcer,
         # endpoint URLs survive the handoff. Nuclei accepts full URLs as
         # targets, and many templates (especially DAST-style checks) need them.
         # The normalized URL is also the stable deduplication key.
+        # Nuclei joins BaseURL with template paths that start with "/", so a target
+        # that keeps its trailing slash is requested as "//path". Drop the slash;
+        # the dedup key keeps the normalized form.
+        url = normalized.url
+        if not normalized.query and normalized.path.endswith("/"):
+            url = url[:-1]
         if normalized.key in selected:
             continue
-        selected[normalized.key] = normalized.url
-    return list(selected)
+        selected[normalized.key] = url
+    return list(selected.values())
 
 
 async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
@@ -225,6 +258,9 @@ async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
     request_timeout = max(1, int(config.request_timeout))
     argv = [
         "-silent", "-jsonl", "-no-color", "-duc", "-ni", "-dr",
+        # nuclei exits 0 with empty stdout when it skips a host; these two make it
+        # print a JSON progress line on stderr so the outcome can say what happened.
+        "-stats-json", "-si", "10",
         "-rate-limit", str(max(1, int(rate))),
         "-timeout", str(request_timeout),
         "-retries", str(min(2, max(0, config.retries))),
@@ -291,12 +327,23 @@ async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
         if group:
             groups[group] = groups.get(group, 0) + 1
     batch.groups = groups
+    stats = _stats_from_stderr(execution.stderr)
+    unresponsive = _looks_unresponsive(stats, len(batch.findings))
+    if unresponsive:
+        logger.warning(
+            "nuclei matched nothing and reported %s error(s) over %s request(s) (%s%% of the queue): "
+            "the host was probably skipped as unresponsive, so 0 findings does not mean clean",
+            stats.get("errors"), stats.get("requests"), stats.get("percent"),
+        )
     batch.outcome = ToolOutcome(
         "nuclei", execution.status, discovered=len(batch.findings),
         kept=len(batch.findings),
         returncode=execution.returncode, duration_ms=elapsed_ms(start),
         command=["nuclei", *argv], error=execution.error,
         details={"targets": len(safe), "groups": dict(groups),
+                 "stderr": redact((execution.stderr or "").strip())[:800],
+                 "stats": stats,
+                 "host_may_be_unresponsive": unresponsive,
                  "tags": list(config.nuclei_tags),
                  "severities": list(config.nuclei_severities),
                  "rate_limit": rate, "request_timeout": request_timeout,
