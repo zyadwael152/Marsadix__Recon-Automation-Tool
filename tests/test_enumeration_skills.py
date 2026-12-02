@@ -284,7 +284,8 @@ class Site(BaseHTTPRequestHandler):
             hdr = []
             if mode == "secure":
                 hdr = [("Strict-Transport-Security", "max-age=1"), ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),
-                       ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer")]
+                       ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+                       ("Permissions-Policy", "geolocation=()")]
             if mode == "cors-creds" and origin:
                 hdr = [("Access-Control-Allow-Origin", origin), ("Access-Control-Allow-Credentials", "true")]
             if mode == "cors-star":
@@ -342,10 +343,10 @@ def test_security_headers_bare_site_reports_missing_headers_and_the_version_leak
     site.mode = "bare"
     c = _client()
     f = {x.title: x for x in enum_web.probe_security_headers(c, _w(site))}
-    assert set(f) == {"Missing security headers (4)", "Server software version is revealed in response headers"}
-    assert "Content-Security-Policy" in f["Missing security headers (4)"].evidence       # http: no HSTS expected
-    assert "Strict-Transport-Security" not in f["Missing security headers (4)"].evidence
-    assert f["Missing security headers (4)"].severity.value == "low" and f["Missing security headers (4)"].exploited is False
+    assert set(f) == {"Missing security headers (5)", "Server software version is revealed in response headers"}
+    assert "Content-Security-Policy" in f["Missing security headers (5)"].evidence       # http: no HSTS expected
+    assert "Strict-Transport-Security" not in f["Missing security headers (5)"].evidence
+    assert f["Missing security headers (5)"].severity.value == "low" and f["Missing security headers (5)"].exploited is False
     assert _inv(c)[("banner", "server")] == "nginx/1.18.0"
 
 

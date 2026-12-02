@@ -48,8 +48,8 @@ def probe_security_headers(c: ProbeClient, t: Target) -> List[Finding]:
             if re.search(r"\d+\.\d+", value):
                 leaks.append(f"{name}: {value[:80]}")
     out: List[Finding] = []
-    if not (200 <= r.status < 400) or (r.status in (301, 302, 303, 307, 308) and not https):
-        return out                                   # an error page / http->https redirect says nothing about the real policy
+    if not (200 <= r.status < 300):
+        return out                                   # an error page or any redirect says nothing about the real policy
     missing = []
     if https and not h["strict-transport-security"]:
         missing.append("Strict-Transport-Security")
@@ -61,6 +61,8 @@ def probe_security_headers(c: ProbeClient, t: Target) -> List[Finding]:
         missing.append("X-Frame-Options / frame-ancestors")
     if not h["referrer-policy"]:
         missing.append("Referrer-Policy")
+    if not h["permissions-policy"]:
+        missing.append("Permissions-Policy")
     if missing:
         important = any(m in ("Strict-Transport-Security", "Content-Security-Policy") for m in missing)
         out.append(_mk(t, "security-headers", f"Missing security headers ({len(missing)})",

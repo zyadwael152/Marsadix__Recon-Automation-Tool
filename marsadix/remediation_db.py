@@ -242,7 +242,7 @@ _OWASP_REF = "https://owasp.org/Top10/"
 _BUILTIN = [
     ("skill", "exposed-sensitive-file", "Remove exposed sensitive file", "Delete the file from the web root, block dotfiles/backups at the web server, rotate any secrets it contained and review access logs.", "low", 90),
     ("skill", "directory-listing", "Disable directory listing", "Disable autoindex (nginx: 'autoindex off'; Apache: 'Options -Indexes') and remove files that should not be public.", "low", 80),
-    ("skill", "missing-security-headers", "Add security headers", "Set Content-Security-Policy, X-Content-Type-Options: nosniff, X-Frame-Options/frame-ancestors, Referrer-Policy and Strict-Transport-Security (HTTPS only).", "low", 60),
+    ("skill", "missing-security-headers", "Add security headers", "Set Content-Security-Policy, X-Content-Type-Options: nosniff, X-Frame-Options/frame-ancestors, Referrer-Policy, Permissions-Policy and Strict-Transport-Security (HTTPS only).", "low", 60),
     ("skill", "cors-misconfiguration", "Restrict CORS", "Replace '*' / reflected origins with an explicit allow-list and never combine wildcard origins with credentials.", "low", 80),
     ("skill", "exposed-admin-panel", "Restrict admin interface", "Put admin panels behind VPN/IP allow-list and MFA, change default credentials and remove public exposure.", "medium", 85),
     ("skill", "debug-endpoint", "Disable debug endpoints", "Disable actuator/phpinfo/debug consoles in production or restrict them to an internal network with authentication.", "low", 85),
