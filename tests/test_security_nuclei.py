@@ -157,9 +157,30 @@ def test_nuclei_stats_and_stderr_survive_and_a_skipped_host_is_flagged(monkeypat
     assert batch.findings == []
     details = batch.outcome.details
     assert details["stats"]["requests"] == "124" and details["stats"]["errors"] == "101"
-    assert details["host_may_be_unresponsive"] is True
+    assert details["run_may_be_incomplete"] is True
     assert "1233" in details["stderr"]                        # the raw stats line is kept, not dropped
-    assert "-stats-json" in batch.outcome.command
+    assert "-stats-json" in batch.outcome.command and "-nmhe" in batch.outcome.command
+
+
+def test_a_partial_queue_with_errors_is_incomplete_but_a_healthy_run_is_not(monkeypatch, no_dns):
+    """The rule is percent < 100 AND errors > 0: a healthy run measures 92% with no errors."""
+    cfg = Member2Config(archive_sources=(), nuclei_tags=("takeover",))
+    resolver = type("Resolver", (), {"path": lambda self, name: "/bin/nuclei"})()
+
+    def batch_for(stats):
+        async def fake_run_tool(name, executable, argv, *, input_text=None, timeout=300):
+            return ToolExecution(name="nuclei", argv=[executable, *argv],
+                                 stdout="", stderr=json.dumps(stats), returncode=0)
+        monkeypatch.setattr(nuclei_module, "run_tool", fake_run_tool)
+        return asyncio.run(run_nuclei(["https://example.com"], 13, "example.com",
+                                      cfg, resolver, _enforcer("example.com")))
+
+    healthy = batch_for({"requests": "24", "total": "26", "percent": "92", "errors": "0", "matched": "0"})
+    assert healthy.outcome.details["run_may_be_incomplete"] is False
+    finished = batch_for({"requests": "3808", "total": "3808", "percent": "100", "errors": "5334", "matched": "3"})
+    assert finished.outcome.details["run_may_be_incomplete"] is False       # errors alone are not a signal
+    truncated = batch_for({"requests": "11911", "total": "17904", "percent": "66", "errors": "98", "matched": "22"})
+    assert truncated.outcome.details["run_may_be_incomplete"] is True       # scan 46's exact numbers
 
 
 def test_nuclei_disabled_is_a_skip(no_dns):

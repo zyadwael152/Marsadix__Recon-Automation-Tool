@@ -82,8 +82,8 @@ def _run_nuclei_stage(ctx) -> dict:
             "ASM Nuclei run detail: %s/%s request(s) (%s%%), %s error(s), %s match(es)%s",
             stats.get("requests"), stats.get("total"), stats.get("percent"),
             stats.get("errors"), stats.get("matched"),
-            "; the host was probably skipped as unresponsive"
-            if details.get("host_may_be_unresponsive") else "",
+            "; the run is INCOMPLETE (host skipped or erroring), so 0 findings does not mean clean"
+            if details.get("run_may_be_incomplete") else "",
         )
     return {
         "asm": {

@@ -10,7 +10,7 @@ from marsadix.core.scope import Scope
 from marsadix.models import Asset, Scan, ScanMode, ScanStatus, WebItem, WebItemKind
 
 
-def test_asm_receives_scoped_web_endpoints_and_preserves_paths(tmp_path, monkeypatch):
+def test_asm_receives_one_target_per_in_scope_origin(tmp_path, monkeypatch):
     conn = db.connect(":memory:")
     db.init_db(conn)
     scan = Scan(target="example.com", status=ScanStatus.RUNNING,
@@ -55,10 +55,47 @@ def test_asm_receives_scoped_web_endpoints_and_preserves_paths(tmp_path, monkeyp
     result = asm_stage.run(ctx)
 
     assert result["asm"]["status"] == "ok"
-    assert "https://api.example.com" in captured["targets"]      # trailing slash stripped: nuclei would join "//path"
-    assert not any(target.endswith("/") for target in captured["targets"])
-    assert "https://api.example.com/admin/login" in captured["targets"]
-    assert "https://api.example.com/assets/app.js" in captured["targets"]
+    # One target per origin: every extra path multiplies the whole template queue,
+    # which is how 10 URLs on one host became 59,680 requests in scan 45.
+    assert captured["targets"] == ["https://api.example.com"]
     assert not any("evil.test" in target or "dev.example.com" in target
                    for target in captured["targets"])
+    conn.close()
+
+
+def test_dast_mode_still_hands_every_discovered_path_to_nuclei(tmp_path, monkeypatch):
+    """-dast templates work on URLs, not origins, so that opt-in keeps the paths."""
+    conn = db.connect(":memory:")
+    db.init_db(conn)
+    scan = Scan(target="example.com", status=ScanStatus.RUNNING,
+                mode=ScanMode.ACTIVE, rate_limit=10)
+    db.save_scan(conn, scan)
+    db.save_many(conn, "web_items", [
+        WebItem(scan_id=scan.id, host="api.example.com",
+                url="https://api.example.com/", kind=WebItemKind.URL),
+        WebItem(scan_id=scan.id, host="api.example.com",
+                url="https://api.example.com/admin/login", kind=WebItemKind.ENDPOINT),
+    ])
+    monkeypatch.setenv("MARSADIX_ASM_NUCLEI_DAST", "1")
+    ctx = Context(
+        conn=conn, scan=scan,
+        scope=Scope.from_lines(["example.com", "*.example.com"]),
+        config=Config(db_path=":memory:", output_dir=str(tmp_path / "out"),
+                      scan_mode="active", rate_limit=10),
+    )
+    captured = {}
+
+    async def no_dns(self, normalized):
+        return ()
+
+    async def fake_run_tool(name, executable, argv, *, input_text=None, timeout=300):
+        captured["targets"] = input_text.splitlines() if input_text else []
+        return ToolExecution(name=name, argv=[executable, *argv], stdout="", returncode=0)
+
+    monkeypatch.setattr(asm_stage.ToolResolver, "path", lambda self, name: "/bin/nuclei")
+    monkeypatch.setattr(nuclei_module.ScopeEnforcer, "ensure_safe_url", no_dns)
+    monkeypatch.setattr(nuclei_module, "run_tool", fake_run_tool)
+
+    asm_stage.run(ctx)
+    assert captured["targets"] == ["https://api.example.com", "https://api.example.com/admin/login"]
     conn.close()

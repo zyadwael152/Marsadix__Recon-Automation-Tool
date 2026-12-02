@@ -122,9 +122,18 @@ def run(ctx, rate_limit: Optional[float] = None, timeout: float = 10) -> Optiona
     found, tested = _run_jobs(client, dns, jobs, workers=max(1, min(MAX_WORKERS, getattr(ctx.config, "max_concurrent_tools", MAX_WORKERS))))
     saved = db.save_many(ctx.conn, "findings", found) if found else 0
     inventory = db.save_enum_items(ctx.conn, ctx.scan.id, client.inventory + dns.inventory)
+    if client.failures:
+        tried = max(1, client.requests)
+        if client.failures * 2 >= tried:
+            log.warning("custom skills: %d of %d request(s) FAILED: the target may be down, "
+                        "so %d finding(s) does not mean clean", client.failures, tried, len(found))
+            toolstatus.record("custom-skills", "failed", f"{client.failures}/{tried} requests failed")
+        else:
+            log.info("custom skills: %d of %d request(s) failed", client.failures, tried)
     log.info("custom skills: %d check(s), %d request(s), %d finding(s), %d inventory item(s); finding nothing is NOT proof of safety",
              tested, client.requests + dns.requests, saved, inventory)
     return {"skills": sorted({s.name for s in active}), "checks": tested, "requests": client.requests + dns.requests,
+            "failed_requests": client.failures,
             "inventory_saved": inventory,
             "findings_detected": sum(f.status.value == "detected" for f in found),
             "findings_need_review": sum(f.status.value == "needs_review" for f in found),

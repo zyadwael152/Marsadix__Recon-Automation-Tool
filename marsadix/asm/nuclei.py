@@ -178,20 +178,20 @@ def _stats_from_stderr(stderr: str) -> Optional[dict]:
     return None
 
 
-def _looks_unresponsive(stats: Optional[dict], matched: int) -> bool:
-    """A host nuclei marked unresponsive exits 0 with no output: many errors, few requests."""
-    if not stats or matched:
+def _looks_incomplete(stats: Optional[dict]) -> bool:
+    """nuclei exits 0 having done part of its queue when a host errors out or is skipped."""
+    if not stats:
         return False
     try:
         errors = int(stats.get("errors") or 0)
-        requests_made = int(stats.get("requests") or 0)
+        percent = int(str(stats.get("percent") or "0").strip().rstrip("%"))
     except (TypeError, ValueError):
         return False
-    return errors > 0 and requests_made > 0 and errors * 2 >= requests_made
+    return errors > 0 and percent < 100
 
 
 def _parse_targets(targets: Iterable[str], enforcer: ScopeEnforcer,
-                   limit: int) -> list[str]:
+                   limit: int, by_origin: bool = True) -> list[str]:
     selected: dict[str, str] = {}
     for raw in targets:
         if len(selected) >= limit:
@@ -215,9 +215,18 @@ def _parse_targets(targets: Iterable[str], enforcer: ScopeEnforcer,
         url = normalized.url
         if not normalized.query and normalized.path.endswith("/"):
             url = url[:-1]
-        if normalized.key in selected:
+        if by_origin:
+            # One target per scheme://host:port. Template runs do not need the
+            # discovered paths: every extra path multiplies the WHOLE template
+            # queue, which is how 10 URLs on one host became 59,680 requests.
+            # DAST-style templates are the exception, and they are opt-in.
+            key = normalized.origin
+            url = normalized.origin
+        else:
+            key = normalized.key
+        if key in selected:
             continue
-        selected[normalized.key] = url
+        selected[key] = url
     return list(selected.values())
 
 
@@ -235,7 +244,8 @@ async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
                                     error="nuclei is not installed or not in PATH")
         return batch
 
-    selected = _parse_targets(targets, enforcer, config.nuclei_max_targets)
+    selected = _parse_targets(targets, enforcer, config.nuclei_max_targets,
+                              by_origin=not getattr(config, "nuclei_dast", False))
     if not selected:
         batch.outcome = ToolOutcome("nuclei", TOOL_SKIPPED,
                                     details={"reason": "no in-scope targets"})
@@ -261,6 +271,9 @@ async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
         # nuclei exits 0 with empty stdout when it skips a host; these two make it
         # print a JSON progress line on stderr so the outcome can say what happened.
         "-stats-json", "-si", "10",
+        # -mhe (default 30 errors per host) makes nuclei drop the rest of a host's
+        # templates and exit 0 early: that is why a 600 s budget ended at 32%/66%.
+        "-nmhe",
         "-rate-limit", str(max(1, int(rate))),
         "-timeout", str(request_timeout),
         "-retries", str(min(2, max(0, config.retries))),
@@ -328,12 +341,12 @@ async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
             groups[group] = groups.get(group, 0) + 1
     batch.groups = groups
     stats = _stats_from_stderr(execution.stderr)
-    unresponsive = _looks_unresponsive(stats, len(batch.findings))
-    if unresponsive:
+    incomplete = _looks_incomplete(stats)
+    if incomplete:
         logger.warning(
-            "nuclei matched nothing and reported %s error(s) over %s request(s) (%s%% of the queue): "
-            "the host was probably skipped as unresponsive, so 0 findings does not mean clean",
-            stats.get("errors"), stats.get("requests"), stats.get("percent"),
+            "nuclei finished %s%% of its queue (%s error(s) over %s request(s)): the run is INCOMPLETE, "
+            "so %d finding(s) does not mean clean",
+            stats.get("percent"), stats.get("errors"), stats.get("requests"), len(batch.findings),
         )
     batch.outcome = ToolOutcome(
         "nuclei", execution.status, discovered=len(batch.findings),
@@ -343,7 +356,7 @@ async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
         details={"targets": len(safe), "groups": dict(groups),
                  "stderr": redact((execution.stderr or "").strip())[:800],
                  "stats": stats,
-                 "host_may_be_unresponsive": unresponsive,
+                 "run_may_be_incomplete": incomplete,
                  "tags": list(config.nuclei_tags),
                  "severities": list(config.nuclei_severities),
                  "rate_limit": rate, "request_timeout": request_timeout,

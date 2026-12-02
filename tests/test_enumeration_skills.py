@@ -244,6 +244,14 @@ def test_dmarc_p_none_is_info_and_spf_neutral_is_low(make_dns):
     assert sev == {"SPF is neutral (?all)": "low", "DMARC policy is p=none (monitoring only)": "info"}
 
 
+def test_a_failed_request_is_counted_so_a_dead_target_cannot_look_clean():
+    """A dead target answers nothing; without this counter 0 findings looked like a clean scan."""
+    from marsadix.core.scope import Scope
+    c = ProbeClient(Scope.from_target("127.0.0.1"), rate_limit=100, timeout=1, allow_private=True)
+    assert c.get("http://127.0.0.1:9/") is None            # nothing listens on port 9
+    assert (c.requests, c.failures) == (1, 1)
+
+
 def test_email_security_is_not_asked_about_an_ip_literal(make_dns):
     """An IP target has no SPF/DMARC: asking produced false findings on 127.0.0.1."""
     s = make_dns({("127.0.0.1", "TXT"): ["v=spf1 +all"], ("127.0.0.1", "MX"): ["10 mail.127.0.0.1"]})

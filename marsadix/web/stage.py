@@ -17,6 +17,7 @@ Results go to web_items and technologies. Plain-text copies go to output_dir.
 import asyncio
 import logging
 import os
+import re
 from typing import Dict, Iterable, List, Optional
 from urllib.parse import urlsplit
 
@@ -47,8 +48,16 @@ def _result(**overrides) -> dict:
     return base
 
 
+_JUNK = re.compile(r"[`{}\[\]<>\"\\\s]|\$\{|\{\{|\}\}")
+
+
+def _usable(url: str) -> bool:
+    """katana also emits template literals ("/api/${id}", "/x/{{y}}", "/a`b"): no server serves those."""
+    return not _JUNK.search(url)
+
+
 def _scoped(ctx, urls: Iterable[str]) -> List[str]:
-    return [u for u in urls if ctx.in_scope(u)]
+    return [u for u in urls if ctx.in_scope(u) and _usable(u)]
 
 
 def _canonical(url: str) -> str:

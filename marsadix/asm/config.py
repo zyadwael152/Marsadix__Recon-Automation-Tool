@@ -29,12 +29,15 @@ class ASMConfig:
     dns_timeout: float = 5.0
     allow_private: bool = False
     nuclei_enabled: bool = True
-    nuclei_tags: tuple[str, ...] = ("takeover", "exposure", "misconfig", "cve", "tech")
+    # cve is deliberately NOT in the default set: it is ~4,900 templates and it
+    # queues ahead of everything else. Add it with MARSADIX_ASM_NUCLEI_TAGS when
+    # the scan can afford the time.
+    nuclei_tags: tuple[str, ...] = ("takeover", "exposure", "misconfig", "tech")
     nuclei_severities: tuple[str, ...] = ("critical", "high", "medium", "low", "info")
     # Template classes that must never run in a scan that only DETECTS (they can disrupt the target).
     nuclei_exclude_tags: tuple[str, ...] = ("dos", "fuzz", "intrusive")
-    nuclei_timeout: int = 300
-    nuclei_rate_limit: int = 0
+    nuclei_timeout: int = 240        # with -nmhe this is the ONLY bound, so keep it tight
+    nuclei_rate_limit: int = 0       # 0 = use this scan's rate_limit (not nuclei's own default)
     nuclei_max_targets: int = 50
     nuclei_code: bool = False
     nuclei_file: bool = False

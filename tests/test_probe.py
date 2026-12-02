@@ -177,3 +177,13 @@ def test_a_hung_tool_times_out_and_is_killed(monkeypatch, runner, args):
     monkeypatch.setattr(probe.asyncio, "create_subprocess_exec", fake_exec)
     assert asyncio.run(runner(args, timeout=0.01)) == []
     assert proc.killed and proc.waited
+
+
+def test_katana_template_literals_never_reach_web_items():
+    """katana emits JS template literals ("/api/${id}", "/x/{{y}}"); no server serves them."""
+    from marsadix.web.stage import _usable
+    assert _usable("http://h/rest/products/search?q=x")
+    assert not _usable("http://h/api/${id}")
+    assert not _usable("http://h/api/`id`")
+    assert not _usable("http://h/api/{{id}}")
+    assert not _usable("http://h/a b")

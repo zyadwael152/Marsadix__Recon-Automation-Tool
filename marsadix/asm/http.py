@@ -99,6 +99,7 @@ class ProbeClient:
         self.allow_private = allow_private            # tests only
         self.limiter = RateLimiter(rate_limit)
         self.requests = 0
+        self.failures = 0                                  # connection errors: a dead target must not look clean
         self.inventory: List[Dict[str, str]] = []          # what the enumeration skills saw (not findings)
         self._lock = threading.Lock()
         ctx = ssl.create_default_context()
@@ -151,6 +152,8 @@ class ProbeClient:
         except socket.timeout:
             return Response(0, [], b"", time.monotonic() - start, timed_out=True, url=url)
         except (OSError, http.client.HTTPException, ssl.SSLError):
+            with self._lock:
+                self.failures += 1
             return None
         finally:
             conn.close()
