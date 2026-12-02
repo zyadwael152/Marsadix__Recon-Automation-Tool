@@ -89,7 +89,7 @@ _SQL_ERRORS = [
     ("PostgreSQL", re.compile(r"pg_query\(\)|postgresql.{0,40}error|unterminated quoted string at or near|syntax error at or near", re.I)),
     ("Microsoft SQL Server", re.compile(r"unclosed quotation mark after the character string|microsoft ole db provider for sql server|\[sqlclient|system\.data\.sqlclient", re.I)),
     ("Oracle", re.compile(r"\bora-\d{5}\b|quoted string not properly terminated", re.I)),
-    ("SQLite", re.compile(r"sqlite3?\.operationalerror|sqlite error|unrecognized token:", re.I)),
+    ("SQLite", re.compile(r"sqlite3?\.operationalerror|sqlite[ _]error|unrecognized token:", re.I)),
     ("Generic SQL", re.compile(r"sqlstate\[\w+\]|sql syntax.{0,40}error", re.I)),
 ]
 _DELAY = 3

@@ -126,7 +126,9 @@ def run(ctx) -> dict:
     if not ctx.allows("active"):
         return out                                   # passive: nothing may touch the target
     cfg = ASMConfig.from_runtime(ctx.config)
-    custom = run_custom(ctx, rate_limit=cfg.rate_limit, timeout=cfg.request_timeout)
+    custom = run_custom(ctx, rate_limit=cfg.rate_limit, timeout=cfg.request_timeout,
+                        max_param_urls=cfg.probe_max_paths,
+                        request_budget=cfg.probe_request_budget)
     if custom is None:
         return out
     if out.get("skipped"):                           # Nuclei had nothing to do, but the custom skills did

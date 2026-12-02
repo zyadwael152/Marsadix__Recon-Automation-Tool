@@ -47,6 +47,11 @@ class ASMConfig:
     # -v instead of -silent: nuclei prints why a template could not run only at this level,
     # and the two flags are mutually exclusive. Off by default: ~550 KB of stderr per run.
     nuclei_verbose: bool = False
+    # Injection skills: how many paths one host may have probed, and the request budget that
+    # bounds it. One injection point costs 18 requests (measured: sqli 11, ssti 5, xss 1,
+    # crlf 1, open-redirect 0), so the budget is turned into a path cap when targets are chosen.
+    probe_max_paths: int = 25
+    probe_request_budget: int = 800
 
     @classmethod
     def from_runtime(cls, runtime=None) -> "ASMConfig":
@@ -68,7 +73,8 @@ class ASMConfig:
             if value is not None:
                 setattr(cfg, name, value.strip().lower() in {"1", "true", "yes", "on"})
         for name in ("rate_limit", "tool_timeout", "request_timeout", "retries",
-                     "nuclei_timeout", "nuclei_rate_limit", "nuclei_max_targets"):
+                     "nuclei_timeout", "nuclei_rate_limit", "nuclei_max_targets",
+                     "probe_max_paths", "probe_request_budget"):
             value = os.getenv(f"MARSADIX_ASM_{name.upper()}")
             if value:
                 setattr(cfg, name, int(value))
@@ -86,5 +92,7 @@ class ASMConfig:
             raise ValueError("ASM Nuclei timeout and max targets must be positive")
         if self.nuclei_rate_limit < 0 or self.retries < 0:
             raise ValueError("ASM Nuclei rate limit and retries cannot be negative")
+        if self.probe_max_paths < 1 or self.probe_request_budget < 1:
+            raise ValueError("ASM probe_max_paths and probe_request_budget must be positive")
         if not self.nuclei_tags:
             raise ValueError("ASM nuclei_tags cannot be empty")

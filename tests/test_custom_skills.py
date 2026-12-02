@@ -58,6 +58,10 @@ class Lab(BaseHTTPRequestHandler):
             if "'" in q.get("id", ""):
                 return self._send(200, "You have an error in your SQL syntax; check the manual")
             return self._send(200, "<html>item</html>")
+        if p == "/rest/products/search":          # Juice Shop's own shape: GET, q, SQLite behind it
+            if "'" in q.get("q", "") or '"' in q.get("q", ""):
+                return self._send(500, "Error: SQLITE_ERROR: incomplete input")
+            return self._send(200, '{"data":[]}')
         if p == "/ssti":
             m = re.fullmatch(r"\{\{(\d+)\*(\d+)\}\}", q.get("name", ""))
             return self._send(200, f"Hello {int(m[1]) * int(m[2])}" if m else f"Hello {q.get('name', '')}")
@@ -266,3 +270,72 @@ def test_request_target_is_percent_encoded_and_plain_paths_are_untouched():
     assert _request_target(urlsplit("/a\u2033?q=1&r=%20")) == "/a%E2%80%B3?q=1&r=%20"
     assert _request_target(urlsplit("/rest/products/search?q=apple")) == "/rest/products/search?q=apple"
     assert _request_target(urlsplit("")) == "/"
+
+
+def test_probe_url_turns_a_discovered_path_into_one_parameterised_probe():
+    """Only a path that is really an endpoint gets a probe URL, and the parameter name fits it."""
+    probe = custom._probe_url
+    assert probe("http://127.0.0.1/rest/products/search") == "http://127.0.0.1/rest/products/search?q=1"
+    assert probe("http://127.0.0.1/rest/products/1") == "http://127.0.0.1/rest/products/1?id=1"
+    assert probe("http://127.0.0.1/api/Users") == "http://127.0.0.1/api/Users?q=1"
+    assert probe("http://127.0.0.1/") is None                     # the SPA shell
+    assert probe("http://127.0.0.1/main.js") is None              # a bundle, not an endpoint
+    assert probe("http://127.0.0.1/assets/app.css") is None
+    assert probe("http://127.0.0.1/rest/user/delete") is None     # a GET here can change state
+    assert probe("http://127.0.0.1/rest/products/search?q=x") is None   # already a target
+    assert probe("javascript:alert(1)") is None
+
+
+def test_injection_targets_are_synthesised_only_with_the_opt_in_and_are_capped(conn):
+    ctx = _ctx(conn, "active", True, Scope.from_lines(["127.0.0.1"]))
+    db.save_many(ctx.conn, "assets", [Asset(scan_id=ctx.scan.id, host="127.0.0.1", ip="127.0.0.1", in_scope=True)])
+    db.save_many(ctx.conn, "web_items", [
+        WebItem(scan_id=ctx.scan.id, host="127.0.0.1", url="http://127.0.0.1/", kind=WebItemKind.URL),
+        WebItem(scan_id=ctx.scan.id, host="127.0.0.1", url="http://127.0.0.1/main.js", kind=WebItemKind.JS_FILE),
+        WebItem(scan_id=ctx.scan.id, host="127.0.0.1", url="http://127.0.0.1/rest/products/search", kind=WebItemKind.ENDPOINT),
+        WebItem(scan_id=ctx.scan.id, host="127.0.0.1", url="http://127.0.0.1/rest/products/1", kind=WebItemKind.ENDPOINT),
+        WebItem(scan_id=ctx.scan.id, host="127.0.0.1", url="http://127.0.0.1/api/Users", kind=WebItemKind.ENDPOINT),
+        WebItem(scan_id=ctx.scan.id, host="127.0.0.1", url="http://127.0.0.1/rest/user/delete", kind=WebItemKind.ENDPOINT),
+    ])
+
+    # off by default: exactly the list it always built (nothing here has a query string)
+    assert custom.collect_targets(ctx)[0] == []
+
+    params, _ = custom.collect_targets(ctx, synthesize=True)
+    assert sorted(t.url for t in params) == ["http://127.0.0.1/api/Users?q=1",
+                                            "http://127.0.0.1/rest/products/1?id=1",
+                                            "http://127.0.0.1/rest/products/search?q=1"]
+
+    capped, _ = custom.collect_targets(ctx, synthesize=True, max_param_urls=2)
+    assert len(capped) == 2
+    # the request budget is turned into a path cap: 18 requests per injection point
+    budgeted, _ = custom.collect_targets(ctx, synthesize=True, request_budget=18)
+    assert len(budgeted) == 1
+
+
+def test_a_path_with_no_query_string_is_now_probed_and_sqli_fires(conn, lab):
+    """Scan 49 in one test: the endpoint that would have answered was never asked."""
+    base = f"http://127.0.0.1:{lab.server_address[1]}"
+    ctx = _ctx(conn, "active", True, Scope.from_lines(["127.0.0.1"]))
+    db.save_many(ctx.conn, "assets", [Asset(scan_id=ctx.scan.id, host="127.0.0.1", ip="127.0.0.1", in_scope=True)])
+    db.save_many(ctx.conn, "web_items", [
+        WebItem(scan_id=ctx.scan.id, host="127.0.0.1", url=base + "/", kind=WebItemKind.URL),
+        WebItem(scan_id=ctx.scan.id, host="127.0.0.1", url=base + "/rest/products/search", kind=WebItemKind.ENDPOINT),
+    ])
+    out = custom.run(ctx)
+    ids = {f["template_id"] for f in db.get_findings(ctx.conn, ctx.scan.id)}
+    assert "sqli" in ids, out
+    sqli = [f for f in db.get_findings(ctx.conn, ctx.scan.id) if f["template_id"] == "sqli"][0]
+    assert sqli["severity"] in ("high", "HIGH") and "SQLITE" in (sqli["evidence"] or "").upper()
+    assert out["synthesised_targets"] is True
+
+
+def test_the_sqlite_signature_matches_juice_shop_error_message(lab):
+    """The one-character fix: 'sqlite error' does not match 'SQLITE_ERROR'."""
+    base = f"http://127.0.0.1:{lab.server_address[1]}"
+    c = _client()
+    t = sk.Target(1, "127.0.0.1", base + "/rest/products/search?q=apple", base)
+    findings = sk.probe_sqli(c, t)
+    assert len(findings) == 1 and findings[0].status == DetectionStatus.DETECTED
+    assert findings[0].severity.value == "high"
+    assert "SQLite" in findings[0].evidence
