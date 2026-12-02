@@ -245,3 +245,24 @@ def test_the_asm_stage_runs_the_custom_skills_even_when_nuclei_is_missing(conn, 
 
 def test_passive_mode_sends_nothing(conn):
     assert "--mode active" in asm_stage.run(_ctx(conn, "passive"))["skipped"]
+
+
+def test_client_percent_encodes_non_ascii_instead_of_raising(lab):
+    """Scan #47: a mangled archive URL (U+FFFD) and a path with U+2033 made conn.request
+    raise UnicodeEncodeError, which escaped the except clause and killed the CRLF skill."""
+    port = lab.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    c = _client()
+    for url in (base + "/\ufffdhttp://static.streampad.com/js/app.js",
+                base + "/search?q=5\u2033+display"):
+        r = c.get(url)
+        assert r is not None and r.status == 404    # the request went out
+    assert c.failures == 0
+
+
+def test_request_target_is_percent_encoded_and_plain_paths_are_untouched():
+    from urllib.parse import urlsplit
+    from marsadix.asm.http import _request_target
+    assert _request_target(urlsplit("/a\u2033?q=1&r=%20")) == "/a%E2%80%B3?q=1&r=%20"
+    assert _request_target(urlsplit("/rest/products/search?q=apple")) == "/rest/products/search?q=apple"
+    assert _request_target(urlsplit("")) == "/"

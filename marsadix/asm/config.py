@@ -44,6 +44,9 @@ class ASMConfig:
     nuclei_self_contained: bool = False
     nuclei_dast: bool = False
     nuclei_headless: bool = False
+    # -v instead of -silent: nuclei prints why a template could not run only at this level,
+    # and the two flags are mutually exclusive. Off by default: ~550 KB of stderr per run.
+    nuclei_verbose: bool = False
 
     @classmethod
     def from_runtime(cls, runtime=None) -> "ASMConfig":
@@ -60,7 +63,7 @@ class ASMConfig:
                 setattr(cfg, name, value)
         for name in ("nuclei_enabled", "nuclei_code", "nuclei_file",
                      "nuclei_self_contained", "nuclei_dast", "nuclei_headless",
-                     "allow_private"):
+                     "nuclei_verbose", "allow_private"):
             value = os.getenv(f"MARSADIX_ASM_{name.upper()}")
             if value is not None:
                 setattr(cfg, name, value.strip().lower() in {"1", "true", "yes", "on"})

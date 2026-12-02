@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from urllib.parse import urlsplit
 
 from marsadix import db
 from marsadix.skills import register_handler
@@ -23,16 +24,28 @@ log = logging.getLogger(__name__)
 
 def _targets(ctx) -> list[str]:
     """Build a stable candidate list from this scan's assets and Web inventory."""
+    web = [str(row["url"]) for row in db.get_web_items(ctx.conn, ctx.scan.id) if row["url"]]
+    # httpx reported the scheme it actually answered on for every host it probed,
+    # and that URL is in `web`. A bare asset host carries no scheme, so adding it
+    # next to an observed URL invents a second origin (https://host:443 beside
+    # http://host:80) that nothing listens on: in scan #47 that dead target was
+    # 5,968 of 11,936 requests and 8,580 of 8,580 errors.
+    observed = {_host_of(url) for url in web}
     values: list[str] = []
     for row in db.get_assets(ctx.conn, ctx.scan.id):
-        if row["host"]:
-            values.append(str(row["host"]))
-    for row in db.get_web_items(ctx.conn, ctx.scan.id):
-        if row["url"]:
-            values.append(str(row["url"]))
+        host = str(row["host"] or "")
+        if host and _host_of(host) not in observed:
+            values.append(host)
+    values.extend(web)
     # Preserve order while removing exact duplicates; the Nuclei wrapper
     # further canonicalizes to one in-scope request per origin.
     return list(dict.fromkeys(values))
+
+
+def _host_of(value: str) -> str:
+    """The host part of a URL, or the value itself when it is already a host."""
+    parts = urlsplit(value if "://" in value else f"//{value}")
+    return (parts.hostname or "").lower()
 
 
 def _run_nuclei_stage(ctx) -> dict:
@@ -77,14 +90,23 @@ def _run_nuclei_stage(ctx) -> dict:
     )
     details = (outcome or {}).get("details") or {}
     stats = details.get("stats") or {}
+    # Only a budget cut is a truncated run: nuclei counts a failed request as unfinished,
+    # so every run with one error ends below 100% and that says nothing about coverage.
+    suffix = ""
+    if details.get("run_was_truncated"):
+        suffix = ("; the %ss budget cut the run short, so 0 findings does not mean clean"
+                  % details.get("timeout"))
     if stats:                                            # "ok, 0 findings" must not hide a skipped host
         log.info(
-            "ASM Nuclei run detail: %s/%s request(s) (%s%%), %s error(s), %s match(es)%s",
+            "ASM Nuclei run detail: %s/%s request(s) (%s%%), %s request(s) could not be "
+            "executed, %s match(es)%s",
             stats.get("requests"), stats.get("total"), stats.get("percent"),
-            stats.get("errors"), stats.get("matched"),
-            "; the run is INCOMPLETE (host skipped or erroring), so 0 findings does not mean clean"
-            if details.get("run_may_be_incomplete") else "",
+            details.get("execution_errors", stats.get("errors")), stats.get("matched"), suffix,
         )
+    causes = details.get("error_causes") or {}
+    if causes:                                           # only in MARSADIX_ASM_NUCLEI_VERBOSE=1 mode
+        log.info("ASM Nuclei templates that could not run: %s",
+                 ", ".join(f"{name}={count}" for name, count in sorted(causes.items())))
     return {
         "asm": {
             "engine": "nuclei",

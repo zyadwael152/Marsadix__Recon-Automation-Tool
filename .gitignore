@@ -15,3 +15,9 @@ outputs/
 *:Zone.Identifier
 
 
+
+# local patch files and scratch output
+*.diff.txt
+*.log
+nuclei_*.txt
+juice-scope.txt

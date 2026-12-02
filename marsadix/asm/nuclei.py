@@ -12,8 +12,10 @@ scans; the caller enforces that gate as well.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
@@ -178,16 +180,87 @@ def _stats_from_stderr(stderr: str) -> Optional[dict]:
     return None
 
 
-def _looks_incomplete(stats: Optional[dict]) -> bool:
-    """nuclei exits 0 having done part of its queue when a host errors out or is skipped."""
-    if not stats:
-        return False
+def _execution_errors(stats: Optional[dict]) -> int:
+    """How many requests nuclei could not execute. It does not say which unless -v is on."""
     try:
-        errors = int(stats.get("errors") or 0)
-        percent = int(str(stats.get("percent") or "0").strip().rstrip("%"))
+        return int((stats or {}).get("errors") or 0)
     except (TypeError, ValueError):
-        return False
-    return errors > 0 and percent < 100
+        return 0
+
+
+def _queue_percent(stats: Optional[dict]) -> Optional[int]:
+    """The share of its own request queue nuclei says it finished, as a number."""
+    try:
+        return int(str((stats or {}).get("percent") or "").strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _run_was_truncated(execution, stats: Optional[dict]) -> bool:
+    """Did something end the run before its queue was finished?
+
+    `percent < 100` alone is NOT a truncation signal. nuclei counts only the requests it
+    completed, and a request that fails is never completed, so ANY run with one error
+    ends below 100%: a complete run against a trivial static server measured
+    6,032/6,046 requests (99%) with 22 errors and exit 0. Scan #48 looked the same
+    (5,938/5,968, 31 errors) after finishing in 116 s of a 240 s budget and was called
+    INCOMPLETE by the old rule.
+
+    What does mean "cut short": the tool was killed by its timeout, or it stopped so far
+    into the queue that it cannot have finished. Measured: completed runs sit at 90-99%
+    (90% on an 83-template set, 99% on 3,334 templates against a static server), the two
+    early stops sat at 10% and 66%, so 80% separates them with room on both sides.
+    """
+    if bool(getattr(execution, "timed_out", False)):
+        return True
+    percent = _queue_percent(stats)
+    return percent is not None and percent < 80
+
+
+# Why nuclei could not run a template, from its -v warning lines. Bounded counts, not text.
+_ERROR_CAUSES = (
+    ("interactsh_disabled", re.compile(r"interactsh client not initialized")),
+    ("unresolved_variables", re.compile(r"unresolved variables found")),
+    ("protocol", re.compile(r"ssh:|SMB |ReadStatusLine|ftp:|rdp:|mysql:|redis:|mongodb:|dns: ", re.I)),
+    ("connection", re.compile(r"connection refused|i/o timeout|context deadline|dial tcp|no route to host", re.I)),
+)
+
+
+def _error_causes(stderr: str) -> dict[str, int]:
+    """Group the per-template failure lines from -v stderr into counts she can read."""
+    counts: dict[str, int] = {}
+    for line in (stderr or "").splitlines():
+        if not line.startswith(("[WRN]", "[ERR]")):
+            continue
+        for name, pattern in _ERROR_CAUSES:
+            if pattern.search(line):
+                counts[name] = counts.get(name, 0) + 1
+                break
+        else:
+            counts["other"] = counts.get("other", 0) + 1
+    return counts
+
+
+def _inferred_scheme(value: str) -> str:
+    """http or https for a target that arrived without a scheme.
+
+    A bare host has no scheme, and the old default (always https) invented a
+    port-443 target that nothing listens on: on the IP/localhost scan that dead
+    target was half the Nuclei queue and produced 8,580 connection errors.
+    httpx already reported the scheme for every host it probed, so those targets
+    arrive as full URLs; this only decides the case where nothing was observed.
+    An IP literal or a dotless name (localhost) almost always serves plain HTTP;
+    a real name is assumed HTTPS.
+    """
+    host = value.split("/", 1)[0]
+    if host.count(":") == 1 and host.rsplit(":", 1)[1].isdigit():
+        host = host.rsplit(":", 1)[0]                  # host:port
+    host = host.strip("[]").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(host)
+        return "http"
+    except ValueError:
+        return "https" if "." in host else "http"
 
 
 def _parse_targets(targets: Iterable[str], enforcer: ScopeEnforcer,
@@ -200,7 +273,7 @@ def _parse_targets(targets: Iterable[str], enforcer: ScopeEnforcer,
         if not value:
             continue
         if "://" not in value:
-            value = "https://" + value
+            value = f"{_inferred_scheme(value)}://{value}"
         try:
             normalized = enforcer.check(value)
         except Exception:
@@ -267,7 +340,7 @@ async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
     rate = config.nuclei_rate_limit or config.rate_limit
     request_timeout = max(1, int(config.request_timeout))
     argv = [
-        "-silent", "-jsonl", "-no-color", "-duc", "-ni", "-dr",
+        "-jsonl", "-no-color", "-duc", "-ni", "-dr",
         # nuclei exits 0 with empty stdout when it skips a host; these two make it
         # print a JSON progress line on stderr so the outcome can say what happened.
         "-stats-json", "-si", "10",
@@ -296,6 +369,10 @@ async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
         argv.append("-dast")
     if getattr(config, "nuclei_headless", False):
         argv.append("-headless")
+    # -v and -silent are mutually exclusive in nuclei ("both verbose and silent mode
+    # specified" is fatal), and only -v prints WHY a template could not run. Findings
+    # stay on stdout as JSONL either way, so parsing is unaffected.
+    argv.append("-v" if getattr(config, "nuclei_verbose", False) else "-silent")
 
     start = time.monotonic()
     execution = await run_tool(
@@ -341,12 +418,21 @@ async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
             groups[group] = groups.get(group, 0) + 1
     batch.groups = groups
     stats = _stats_from_stderr(execution.stderr)
-    incomplete = _looks_incomplete(stats)
-    if incomplete:
+    truncated = _run_was_truncated(execution, stats)
+    execution_errors = _execution_errors(stats)
+    causes = _error_causes(execution.stderr) if getattr(config, "nuclei_verbose", False) else {}
+    if truncated:
         logger.warning(
-            "nuclei finished %s%% of its queue (%s error(s) over %s request(s)): the run is INCOMPLETE, "
-            "so %d finding(s) does not mean clean",
-            stats.get("percent"), stats.get("errors"), stats.get("requests"), len(batch.findings),
+            "nuclei was stopped by its %ss budget at %s of %s request(s) (%s%%): the run is "
+            "INCOMPLETE, so %d finding(s) does not mean clean",
+            config.nuclei_timeout, (stats or {}).get("requests"), (stats or {}).get("total"),
+            (stats or {}).get("percent"), len(batch.findings),
+        )
+    elif execution_errors:
+        logger.info(
+            "nuclei could not execute %s of %s request(s); %s%% of the queue finished. Those are "
+            "templates that cannot run against this target, not a run that was cut short.",
+            execution_errors, (stats or {}).get("total"), (stats or {}).get("percent"),
         )
     batch.outcome = ToolOutcome(
         "nuclei", execution.status, discovered=len(batch.findings),
@@ -356,7 +442,11 @@ async def run_nuclei(targets: Iterable[str], scan_id: int, target: str,
         details={"targets": len(safe), "groups": dict(groups),
                  "stderr": redact((execution.stderr or "").strip())[:800],
                  "stats": stats,
-                 "run_may_be_incomplete": incomplete,
+                 "run_was_truncated": truncated,
+                 "execution_errors": execution_errors,
+                 "queue_percent": _queue_percent(stats),
+                 "error_causes": causes,
+                 "verbose": bool(getattr(config, "nuclei_verbose", False)),
                  "tags": list(config.nuclei_tags),
                  "severities": list(config.nuclei_severities),
                  "rate_limit": rate, "request_timeout": request_timeout,

@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from .. import db
 from ..core import netguard
 from ..recon.confidence import compute_source_confidence
+from ..recon.stage import _is_local_or_ip_target
 from ..core.scope import normalize_host
 from ..core.textfile import safe_filename
 from ..models import Confidence, DiscoverySource, Technology, WebItem, WebItemKind
@@ -156,7 +157,17 @@ def run(ctx, *args, **kwargs) -> dict:
 
     # gau reads public archives and never contacts the target, so it runs in
     # every mode. None = gau not installed. [] = ran with no results.
-    gau_result = asyncio.run(run_gau(ctx.target, timeout=ctx.config.tool_timeout))
+    # It is pointless for an IP literal or localhost: no archive provider has a
+    # history for those, and gau's --subs query against a bare IP answers with
+    # other hosts' URLs (100,000 of them for 127.0.0.1). Those then land in
+    # web_items and in the custom skills' parameter list, which is where scan
+    # #47 spent its request budget.
+    if _is_local_or_ip_target(ctx.target):
+        gau_result = []
+        logger.info("[-] Archived URL collection skipped: %s is an IP or localhost target",
+                    ctx.target)
+    else:
+        gau_result = asyncio.run(run_gau(ctx.target, timeout=ctx.config.tool_timeout))
     archived_urls = _scoped(ctx, gau_result or [])
     archived_stored = db.save_many(
         ctx.conn, "web_items", [_archive_item(scan_id, u) for u in archived_urls]

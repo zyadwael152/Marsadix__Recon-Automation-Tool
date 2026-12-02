@@ -30,6 +30,28 @@ from ..core import netguard
 
 USER_AGENT = "Marsadix/1.0 (authorized security assessment)"
 
+# Everything a request-line target may carry unencoded. Non-ASCII is NOT in here:
+# http.client encodes the request line as latin-1, so it must be percent-encoded first.
+_TARGET_SAFE = "/?&=%:@!$'()*+,;~-._"
+
+
+def _request_target(parts) -> str:
+    """The request-line target, percent-encoded where it is not ASCII.
+
+    urlsplit leaves non-ASCII characters alone, and a URL that reached the skills
+    from a crawler or an archive can carry them: scan #47 hit a mangled archive URL
+    with U+FFFD and a path with U+2033, and `conn.request` raised
+    UnicodeEncodeError, which escaped the `except (OSError, HTTPException, SSLError)`
+    and killed the whole skill. Those bytes belong on the wire percent-encoded,
+    which is also what the server expects.
+    """
+    target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    try:
+        target.encode("ascii")
+    except UnicodeEncodeError:
+        return quote(target, safe=_TARGET_SAFE)
+    return target
+
 
 @dataclass
 class Response:
@@ -134,7 +156,7 @@ class ProbeClient:
         ip = self._pick_ip(parts.hostname, port)
         if ip is None:
             return None
-        target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        target = _request_target(parts)
         hdrs = {"User-Agent": USER_AGENT, "Accept": "*/*", "Connection": "close"}
         hdrs.update(headers or {})
         t = timeout or self.timeout
@@ -151,7 +173,9 @@ class ProbeClient:
                             time.monotonic() - start, truncated=len(body) > self.max_body, url=url)
         except socket.timeout:
             return Response(0, [], b"", time.monotonic() - start, timed_out=True, url=url)
-        except (OSError, http.client.HTTPException, ssl.SSLError):
+        except (OSError, http.client.HTTPException, ssl.SSLError, UnicodeError):
+            # UnicodeError: a header value http.client cannot encode. The request never
+            # went out, so it counts as a failure like a refused connection.
             with self._lock:
                 self.failures += 1
             return None

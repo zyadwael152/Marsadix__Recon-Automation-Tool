@@ -420,3 +420,21 @@ def test_a_host_that_answers_from_an_internal_address_is_discarded_and_not_crawl
     assert out["live_urls"] == ["https://api.example.com"] and crawled == ["https://api.example.com"]
     assert {t["host"] for t in db.get_technologies(conn, ctx.scan.id)} == {"api.example.com"}
     assert {w["host"] for w in db.get_web_items(conn, ctx.scan.id)} == {"api.example.com"}
+
+
+def test_gau_is_skipped_for_an_ip_or_localhost_target(conn, tmp_path, calls):
+    """No archive provider has a history for an IP, and gau's --subs query for 127.0.0.1
+    answered with 100,000 unrelated URLs in scan #47. They landed in web_items and in the
+    custom skills' parameter list, so the requests were spent on nothing."""
+    scan = Scan(target="127.0.0.1", status=ScanStatus.RUNNING,
+                mode=ScanMode("passive"), rate_limit=25)
+    db.save_scan(conn, scan)
+    cfg = Config(db_path=":memory:", output_dir=str(tmp_path / "out"),
+                 scan_mode="passive", rate_limit=25)
+    ctx = Context(conn=conn, scan=scan, scope=Scope.from_lines(["127.0.0.1"]), config=cfg)
+
+    out = web_stage.run(ctx)
+
+    assert calls["gau"] == []                       # gau was never asked
+    assert out["archived_urls"] == [] and out["archived_stored"] == 0
+    assert out["skipped"] is None                   # a skip that is not a failure

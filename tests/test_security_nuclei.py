@@ -140,7 +140,7 @@ def test_nuclei_parses_groups_and_drops_out_of_scope(monkeypatch, no_dns):
     assert "-ni" in command and "-dr" in command
 
 
-def test_nuclei_stats_and_stderr_survive_and_a_skipped_host_is_flagged(monkeypatch, no_dns):
+def test_nuclei_stats_and_stderr_survive_and_a_barely_started_queue_is_flagged(monkeypatch, no_dns):
     """nuclei exits 0 with empty stdout when it skips an unresponsive host: the stats line must survive."""
     cfg = Member2Config(archive_sources=(), nuclei_tags=("takeover",))
     resolver = type("Resolver", (), {"path": lambda self, name: "/bin/nuclei"})()
@@ -157,30 +157,39 @@ def test_nuclei_stats_and_stderr_survive_and_a_skipped_host_is_flagged(monkeypat
     assert batch.findings == []
     details = batch.outcome.details
     assert details["stats"]["requests"] == "124" and details["stats"]["errors"] == "101"
-    assert details["run_may_be_incomplete"] is True
+    assert details["run_was_truncated"] is True             # 10% of the queue cannot be a finished run
+    assert details["execution_errors"] == 101
     assert "1233" in details["stderr"]                        # the raw stats line is kept, not dropped
     assert "-stats-json" in batch.outcome.command and "-nmhe" in batch.outcome.command
 
 
-def test_a_partial_queue_with_errors_is_incomplete_but_a_healthy_run_is_not(monkeypatch, no_dns):
-    """The rule is percent < 100 AND errors > 0: a healthy run measures 92% with no errors."""
+def test_only_an_early_stop_or_a_budget_cut_counts_as_truncated(monkeypatch, no_dns):
+    """A finished run with failed requests ends at 99%, not 100%: errors are not a verdict."""
     cfg = Member2Config(archive_sources=(), nuclei_tags=("takeover",))
     resolver = type("Resolver", (), {"path": lambda self, name: "/bin/nuclei"})()
 
-    def batch_for(stats):
+    def batch_for(stats, timed_out=False):
         async def fake_run_tool(name, executable, argv, *, input_text=None, timeout=300):
-            return ToolExecution(name="nuclei", argv=[executable, *argv],
-                                 stdout="", stderr=json.dumps(stats), returncode=0)
+            return ToolExecution(name="nuclei", argv=[executable, *argv], stdout="",
+                                 stderr=json.dumps(stats), returncode=0, timed_out=timed_out)
         monkeypatch.setattr(nuclei_module, "run_tool", fake_run_tool)
         return asyncio.run(run_nuclei(["https://example.com"], 13, "example.com",
                                       cfg, resolver, _enforcer("example.com")))
 
     healthy = batch_for({"requests": "24", "total": "26", "percent": "92", "errors": "0", "matched": "0"})
-    assert healthy.outcome.details["run_may_be_incomplete"] is False
-    finished = batch_for({"requests": "3808", "total": "3808", "percent": "100", "errors": "5334", "matched": "3"})
-    assert finished.outcome.details["run_may_be_incomplete"] is False       # errors alone are not a signal
-    truncated = batch_for({"requests": "11911", "total": "17904", "percent": "66", "errors": "98", "matched": "22"})
-    assert truncated.outcome.details["run_may_be_incomplete"] is True       # scan 46's exact numbers
+    assert healthy.outcome.details["run_was_truncated"] is False
+    # scan 48: 5,938/5,968 (99%), 31 requests that could not be executed, finished in
+    # 116 s of a 240 s budget. That is a complete run, not a truncated one.
+    scan48 = batch_for({"requests": "5938", "total": "5968", "percent": "99", "errors": "31", "matched": "12"})
+    assert scan48.outcome.details["run_was_truncated"] is False
+    assert scan48.outcome.details["execution_errors"] == 31
+    assert scan48.outcome.details["queue_percent"] == 99
+    # scan 46: stopped at 66% by -mhe, before -nmhe existed
+    scan46 = batch_for({"requests": "11911", "total": "17904", "percent": "66", "errors": "98", "matched": "22"})
+    assert scan46.outcome.details["run_was_truncated"] is True
+    # the budget itself is the other way to be cut short, whatever the percent says
+    killed = batch_for({"requests": "5938", "total": "5968", "percent": "99", "errors": "31"}, timed_out=True)
+    assert killed.outcome.details["run_was_truncated"] is True
 
 
 def test_nuclei_disabled_is_a_skip(no_dns):
@@ -191,3 +200,76 @@ def test_nuclei_disabled_is_a_skip(no_dns):
         cfg, resolver, _enforcer("example.com")))
     assert batch.outcome.status == "skipped"
     assert batch.findings == []
+
+
+def test_a_bare_ip_or_localhost_target_is_http_not_an_invented_https_origin():
+    """Scan #47: the asset host '127.0.0.1' was turned into https://127.0.0.1 beside the
+    http://127.0.0.1 httpx had actually found, so half of every template run hit a closed
+    port 443 (11,936 = 2 x 5,968 requests, 8,580 errors)."""
+    assert nuclei_module._parse_targets(
+        ["127.0.0.1"], _enforcer("127.0.0.1"), 10) == ["http://127.0.0.1"]
+    assert nuclei_module._parse_targets(
+        ["localhost"], _enforcer("localhost"), 10) == ["http://localhost"]
+    # a real name is still assumed HTTPS, and an explicit scheme is never rewritten
+    assert nuclei_module._parse_targets(
+        ["example.com"], _enforcer("example.com"), 10) == ["https://example.com"]
+    assert nuclei_module._parse_targets(
+        ["http://example.com"], _enforcer("example.com"), 10) == ["http://example.com"]
+
+
+def test_a_bare_host_next_to_its_observed_url_is_one_target(monkeypatch, no_dns):
+    """The asset row and the Web row for the same host must not become two origins."""
+    cfg = Member2Config(archive_sources=(), nuclei_tags=("takeover",))
+    resolver = type("Resolver", (), {"path": lambda self, name: "/bin/nuclei"})()
+    seen = {}
+
+    async def fake_run_tool(name, executable, argv, *, input_text=None, timeout=300):
+        seen["targets"] = input_text.splitlines()
+        return ToolExecution(name="nuclei", argv=[executable, *argv], stdout="", returncode=0)
+
+    monkeypatch.setattr(nuclei_module, "run_tool", fake_run_tool)
+    asyncio.run(run_nuclei(["127.0.0.1", "http://127.0.0.1/", "http://127.0.0.1/admin"],
+                           14, "127.0.0.1", cfg, resolver, _enforcer("127.0.0.1")))
+    assert seen["targets"] == ["http://127.0.0.1"]
+
+
+def test_verbose_mode_swaps_silent_for_v_and_counts_why_templates_could_not_run(monkeypatch, no_dns):
+    """-v and -silent are a fatal combination in nuclei, and only -v prints the per-template
+    reason. That reason is what tells 'a template cannot run here' apart from 'the host is dying'."""
+    from marsadix.asm.config import ASMConfig
+
+    resolver = type("Resolver", (), {"path": lambda self, name: "/bin/nuclei"})()
+    stderr = "\n".join([
+        "[WRN] [cors-misconfig] Could not make http request for http://127.0.0.1/: "
+        "unresolved variables found: RDN",
+        "[WRN] [ssh-weak-mac-algo] Could not execute request for http://127.0.0.1/: "
+        'cause="ssh: handshake failed: invalid packet length"',
+        "[WRN] [openbmcs-ssrf] Could not execute request for http://127.0.0.1/: "
+        'cause="interactsh client not initialized"',
+        "[WRN] [probe] Could not execute request: dial tcp 127.0.0.1:6379: connect: connection refused",
+        "[WRN] [something-else] Could not execute request for http://127.0.0.1/",
+        json.dumps({"requests": "6032", "total": "6046", "percent": "99", "errors": "22", "matched": "12"}),
+    ])
+
+    async def fake_run_tool(name, executable, argv, *, input_text=None, timeout=300):
+        return ToolExecution(name="nuclei", argv=[executable, *argv],
+                             stdout="", stderr=stderr, returncode=0)
+
+    monkeypatch.setattr(nuclei_module, "run_tool", fake_run_tool)
+
+    quiet = asyncio.run(run_nuclei(["https://example.com"], 15, "example.com",
+                                   ASMConfig(), resolver, _enforcer("example.com")))
+    assert "-silent" in quiet.outcome.command and "-v" not in quiet.outcome.command
+    assert quiet.outcome.details["error_causes"] == {}        # nothing is parsed unless asked
+
+    loud = asyncio.run(run_nuclei(["https://example.com"], 16, "example.com",
+                                  ASMConfig(nuclei_verbose=True), resolver, _enforcer("example.com")))
+    assert "-v" in loud.outcome.command and "-silent" not in loud.outcome.command
+    assert loud.outcome.details["verbose"] is True
+    assert loud.outcome.details["error_causes"] == {
+        "unresolved_variables": 1, "protocol": 1, "interactsh_disabled": 1,
+        "connection": 1, "other": 1,
+    }
+    # the run is still complete, and the failed requests are a number, not a verdict
+    assert loud.outcome.details["run_was_truncated"] is False
+    assert loud.outcome.details["execution_errors"] == 22
