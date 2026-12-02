@@ -70,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="passive (default) | active")
     s.add_argument("--allow-injection", action="store_true",
                    help="explicit opt-in for injection-style checks (XSS/SQLi/SSTI probes)")
+    s.add_argument("--port", type=int, metavar="N",
+                   help="the web service listens on port N, not 80/443 (e.g. Juice Shop on 3000)")
 
     m = sub.add_parser("monitor", help="CVE monitor: sync the feeds, match them against your technologies and alert; repeats every --interval-hours (default 0.5, i.e. every 30 minutes)")
     m.add_argument("--interval-hours", type=float, default=0.5, help="hours between cycles (default 0.5 = 30 minutes)")
@@ -162,6 +164,8 @@ def cmd_scan(a, cfg: Config) -> int:
     if scope is None and normalize_mode(a.mode or cfg.scan_mode) == "passive":
         log.warning("no --scope given: using %s and *.%s", target, target)
 
+    if a.port:
+        cfg.seed_port = a.port
     scan, results = run_scan(target, cfg, scope=scope, scope_file=a.scope, max_depth=a.depth,
                              rate_limit=a.rate, mode=a.mode,
                              allow_injection=(True if a.allow_injection else None))

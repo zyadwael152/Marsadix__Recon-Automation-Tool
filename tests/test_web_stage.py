@@ -438,3 +438,70 @@ def test_gau_is_skipped_for_an_ip_or_localhost_target(conn, tmp_path, calls):
     assert calls["gau"] == []                       # gau was never asked
     assert out["archived_urls"] == [] and out["archived_stored"] == 0
     assert out["skipped"] is None                   # a skip that is not a failure
+
+
+def test_a_service_on_a_non_standard_port_is_seeded_into_httpx(conn, tmp_path, monkeypatch):
+    """Juice Shop listens on 3000 and a bare-host probe only looks at 80/443, so the scan
+    saw nothing. --port seeds http://host:3000 and every later stage reads the port from
+    the stored URL."""
+    rec = {}
+
+    async def fake_httpx(seeds, rate_limit=None, timeout=None):
+        rec["seeds"] = list(seeds)
+        return [{"url": "http://127.0.0.1:3000", "input": seeds[0], "status_code": 200, "ip": "127.0.0.1"}]
+
+    async def fake_katana(urls, rate_limit=None, timeout=None):
+        rec["katana"] = list(urls)
+        return []
+
+    async def fake_gau(domain, timeout=180):
+        return []
+
+    monkeypatch.setattr(web_stage, "run_httpx", fake_httpx)
+    monkeypatch.setattr(web_stage, "run_katana", fake_katana)
+    monkeypatch.setattr(web_stage, "run_gau", fake_gau)
+
+    scan = Scan(target="127.0.0.1", status=ScanStatus.RUNNING, mode=ScanMode("active"), rate_limit=25)
+    db.save_scan(conn, scan)
+    db.save_many(conn, "assets", [Asset(scan_id=scan.id, host="127.0.0.1", in_scope=True)])
+    cfg = Config(db_path=":memory:", output_dir=str(tmp_path / "out"), scan_mode="active",
+                 rate_limit=25, seed_port=3000)
+    ctx = Context(conn=conn, scan=scan, scope=Scope.from_lines(["127.0.0.1"]), config=cfg)
+
+    out = web_stage.run(ctx)
+
+    assert rec["seeds"] == ["http://127.0.0.1:3000"]
+    assert out["live_urls"] == ["http://127.0.0.1:3000"]
+    assert rec["katana"] == ["http://127.0.0.1:3000"]
+    # the port survives into the inventory, which is what ASM and the skills read
+    assert {w["url"] for w in db.get_web_items(conn, scan.id)} >= {"http://127.0.0.1:3000"}
+
+
+def test_without_a_port_the_seed_is_the_bare_host(conn, tmp_path, monkeypatch):
+    rec = {}
+
+    async def fake_httpx(seeds, rate_limit=None, timeout=None):
+        rec["seeds"] = list(seeds)
+        return []
+
+    async def fake_gau(domain, timeout=180):
+        return []
+
+    monkeypatch.setattr(web_stage, "run_httpx", fake_httpx)
+    monkeypatch.setattr(web_stage, "run_gau", fake_gau)
+    scan = Scan(target="127.0.0.1", status=ScanStatus.RUNNING, mode=ScanMode("active"), rate_limit=25)
+    db.save_scan(conn, scan)
+    db.save_many(conn, "assets", [Asset(scan_id=scan.id, host="127.0.0.1", in_scope=True)])
+    cfg = Config(db_path=":memory:", output_dir=str(tmp_path / "out"), scan_mode="active", rate_limit=25)
+    ctx = Context(conn=conn, scan=scan, scope=Scope.from_lines(["127.0.0.1"]), config=cfg)
+    web_stage.run(ctx)
+    assert rec["seeds"] == ["127.0.0.1"]
+
+
+def test_seed_port_must_be_a_real_port():
+    import pytest
+    from marsadix.core.config import ConfigError
+    Config(seed_port=3000).validate()
+    for bad in (70000, -1):
+        with pytest.raises(ConfigError):
+            Config(seed_port=bad).validate()

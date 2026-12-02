@@ -191,7 +191,13 @@ def run(ctx, *args, **kwargs) -> dict:
 
     rate = ctx.scan.rate_limit or ctx.config.rate_limit
     logger.info("[+] Probing %d in-scope host(s) at <= %s req/s", len(hosts), rate)
-    probed = asyncio.run(run_httpx(hosts, rate, timeout=ctx.config.tool_timeout))
+    # httpx probes 80 and 443 for a bare host, so a service on a non-standard port (Juice
+    # Shop on :3000) is invisible without this. --port N seeds http://host:N instead, and
+    # every stage after this one inherits the port from the stored URL: the nuclei origin,
+    # the custom skills' base URL, and ProbeClient all read it from there.
+    seed_port = int(getattr(ctx.config, "seed_port", 0) or 0)
+    seeds = [h if (not seed_port or ":" in h) else f"http://{h}:{seed_port}" for h in hosts]
+    probed = asyncio.run(run_httpx(seeds, rate, timeout=ctx.config.tool_timeout))
 
     # Re-check the scope and the resolved IP. The name may resolve differently
     # at probe time than it did during recon.

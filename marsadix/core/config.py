@@ -79,6 +79,9 @@ class Config:
     parallel_stages: bool = True   # run independent stages (web + ports) side by side (C5b)
     scan_mode: str = "passive"    # passive | active                        (C15)
     allow_injection: bool = False  # explicit opt-in for injection checks   (A5)
+    # A web service on a non-standard port: httpx probes 80 and 443 for a bare host, so
+    # without this a target like Juice Shop on :3000 is invisible. 0 = default ports only.
+    seed_port: int = 0
 
     # Recon tuning. recon/stage.py reads these with getattr(...) so it keeps
     # working without them -- which meant that, until they existed here, they
@@ -119,6 +122,8 @@ class Config:
             raise ConfigError("whatweb_threads must be >= 0 (0 = derived from rate_limit)")
         if self.whatweb_chunk < 1:
             raise ConfigError("whatweb_chunk must be >= 1")
+        if self.seed_port and not (1 <= self.seed_port <= 65535):
+            raise ConfigError("seed_port must be 0 or a TCP port between 1 and 65535")
         self.scan_mode = normalize_mode(self.scan_mode)     # old config.toml values still work
         if self.scan_mode not in SCAN_MODES:
             raise ConfigError(f"scan_mode must be one of {SCAN_MODES}")
