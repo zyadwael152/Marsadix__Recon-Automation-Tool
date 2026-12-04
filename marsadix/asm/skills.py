@@ -248,7 +248,7 @@ def _sql_family(body: str) -> Optional[str]:
 @registry.register_handler("sqli")
 def probe_sqli(c: ProbeClient, t: Target) -> List[Finding]:
     out = []
-    if t.url.split("?", 1)[0].lower().endswith("/login"):
+    if t.url.split("?", 1)[0].lower().endswith(("login", "/login")):
         try:
             import json as _json, urllib.request as _ureq
             req = _ureq.Request(
@@ -306,8 +306,8 @@ def probe_sqli(c: ProbeClient, t: Target) -> List[Finding]:
                 continue
             control = c.get(with_param(t.url, i, tmpl.format(v=value, n=0)), timeout=_DELAY + 8)
             again = c.get(with_param(t.url, i, tmpl.format(v=value, n=_DELAY)), timeout=_DELAY + 8)
-            confirmed = (control is not None and control.elapsed < base_t + 1.5
-                         and again is not None and again.elapsed >= base_t + _DELAY - 0.5)
+            confirmed = (control is not None and control.elapsed < max(1.5, base_t + 1.2)
+                         and again is not None and again.elapsed >= base_t + _DELAY - 0.2)
             out.append(_mk(t, "sqli", f"SQL injection (time-based) in parameter '{name}'",
                            Severity.HIGH,
                            DetectionStatus.DETECTED if confirmed else DetectionStatus.NEEDS_REVIEW,
