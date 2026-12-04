@@ -230,7 +230,7 @@ _SQL_ERRORS = [
     ("PostgreSQL", re.compile(r"pg_query\(\)|postgresql.{0,40}error|unterminated quoted string at or near|syntax error at or near", re.I)),
     ("Microsoft SQL Server", re.compile(r"unclosed quotation mark after the character string|microsoft ole db provider for sql server|\[sqlclient|system\.data\.sqlclient", re.I)),
     ("Oracle", re.compile(r"\bora-\d{5}\b|quoted string not properly terminated", re.I)),
-    ("SQLite", re.compile(r"sqlite3?\.operationalerror|sqlite[ _]error|unrecognized token:", re.I)),
+    ("SQLite", re.compile(r"sqlite3?\.operationalerror|sqlite[ _]error|unrecognized token:|sequelizedatabaseerror|near ['\"].{1,30}syntax error|incomplete input", re.I)),
     ("Generic SQL", re.compile(r"sqlstate\[\w+\]|sql syntax.{0,40}error", re.I)),
 ]
 _DELAY = 3
@@ -284,6 +284,15 @@ def probe_sqli(c: ProbeClient, t: Target) -> List[Finding]:
                                name))
                 found = True
                 break
+            if r is not None and base.status == 200 and r.status == 500:
+                ctrl = c.get(with_param(t.url, i, value + quote_char + quote_char))
+                if ctrl is not None and ctrl.status == 200:
+                    out.append(_mk(t, "sqli", f"SQL injection (quote-paired 500/200 differential) in parameter '{name}'", Severity.HIGH,
+                                   DetectionStatus.DETECTED, Confidence.LIKELY,
+                                   f"A single quote in '{name}' caused HTTP 500 while a doubled quote ('') restored HTTP 200.",
+                                   name))
+                    found = True
+                    break
         if found:
             continue
         # time-based: only after the cheap check found nothing; confirmed with a control request
@@ -350,13 +359,18 @@ def probe_open_redirect(c: ProbeClient, t: Target) -> List[Finding]:
         if not (name.lower() in _REDIRECT_NAMES or value.startswith(("http://", "https://", "//", "/"))):
             continue
         host = f"{_token()}.{CANARY_DOMAIN}"
-        r = c.get(with_param(t.url, i, f"https://{host}/"))
-        loc = r.header("location") if r else None
-        if r and r.status in (301, 302, 303, 307, 308) and loc and (urlsplit(loc).hostname or "") == host:
-            out.append(_mk(t, "open-redirect", f"Open redirect via parameter '{name}'", Severity.LOW,
-                           DetectionStatus.DETECTED, Confidence.CONFIRMED,
-                           f"HTTP {r.status} with a Location header pointing at an attacker-chosen host (not followed).", name,
-                           "Location header read, redirect not followed"))
+        candidates = [f"https://{host}/", f"//{host}/"]
+        if value.startswith(("http://", "https://")):
+            candidates.append(f"https://{host}/?{value}")
+        for cand_url in candidates:
+            r = c.get(with_param(t.url, i, cand_url))
+            loc = r.header("location") if r else None
+            if r and r.status in (301, 302, 303, 307, 308) and loc and (urlsplit(loc).hostname or "") == host:
+                out.append(_mk(t, "open-redirect", f"Open redirect via parameter '{name}'", Severity.LOW,
+                               DetectionStatus.DETECTED, Confidence.CONFIRMED,
+                               f"HTTP {r.status} with a Location header pointing at an attacker-chosen host ({cand_url}).", name,
+                               "Location header read, redirect not followed"))
+                break
     return out
 
 

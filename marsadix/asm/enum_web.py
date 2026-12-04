@@ -81,8 +81,30 @@ def probe_security_headers(c: ProbeClient, t: Target) -> List[Finding]:
 def probe_cors(c: ProbeClient, t: Target) -> List[Finding]:
     out: List[Finding] = []
     origin = f"https://{secrets.token_hex(4)}.{CANARY_DOMAIN}"
-    for label, sent in (("arbitrary origin", origin), ("null origin", "null")):
-        r = c.get(t.base + "/", headers={"Origin": sent})
+    probe_endpoints = ["/"]
+    for api_prefix in ("/api/", "/rest/"):
+        chk = c.get(t.base + api_prefix)
+        if chk is not None and chk.status < 404:
+            probe_endpoints.append(api_prefix)
+    for ep in probe_endpoints:
+        for label, sent in (("arbitrary origin", origin), ("null origin", "null")):
+            r = c.get(t.base + ep, headers={"Origin": sent})
+            if r is None:
+                continue
+            acao = (r.header("access-control-allow-origin") or "").strip()
+            creds = (r.header("access-control-allow-credentials") or "").strip().lower() == "true"
+            c.record(t.host, "cors", f"ACAO for {label} ({ep})", acao or "none", "cors")
+            if creds:
+                c.record(t.host, "cors", f"ACAC for {label} ({ep})", "true", "cors")
+            if acao and (acao == sent or (acao == "*" and creds)):
+                f = _mk(t, "cors", f"CORS trusts the {label} on {ep}" + (" with credentials" if creds else ""),
+                        Severity.MEDIUM if creds else Severity.LOW, DetectionStatus.DETECTED, Confidence.CONFIRMED,
+                        f"The server echoed {acao} in Access-Control-Allow-Origin on {ep}"
+                        + (" and allowed credentials." if creds else "."), label, "Origin header reflected")
+                f.url = t.base + ep
+                out.append(f)
+    return out
+    if False:
         if r is None:
             return out
         acao = (r.header("access-control-allow-origin") or "").strip()
@@ -148,12 +170,12 @@ def probe_robots_sitemap(c: ProbeClient, t: Target) -> List[Finding]:
 
 
 # --------------------------------------------------------------- directory listing
-LISTING_DIRS = ["/", "/images/", "/uploads/", "/files/", "/assets/", "/static/", "/backup/", "/logs/", "/tmp/", "/admin/"]
-_LISTING = re.compile(r"<title>\s*Index of /|<h1>\s*Index of /|Directory listing for /|<title>\s*Directory Listing", re.I)
+LISTING_DIRS = ["/", "/ftp/", "/public/", "/images/", "/uploads/", "/files/", "/downloads/", "/docs/", "/data/", "/keys/", "/assets/", "/static/", "/backup/", "/logs/", "/tmp/", "/admin/"]
+_LISTING = re.compile(r"<title>\s*Index of /|<h1>\s*Index of /|Directory listing for /|<title>\s*Directory Listing|listing directory\s+/|<h1>\s*listing directory", re.I)
 
 
 def _is_listing(r) -> bool:
-    return r is not None and r.status == 200 and r.is_html and bool(_LISTING.search(r.text)) \
+    return r is not None and r.status == 200 and bool(_LISTING.search(r.text)) \
         and len(re.findall(r"<a\s+href=", r.text, re.I)) >= 2
 
 
@@ -172,4 +194,23 @@ def probe_directory_listing(c: ProbeClient, t: Target) -> List[Finding]:
                     "index page signature")
             f.url = t.base + path
             out.append(f)
+
+    # Check common sensitive files & unauthenticated configuration/user endpoints
+    sensitive_probes = [
+        ("/.well-known/security.txt", "Security policy / contact disclosure at /.well-known/security.txt", Severity.INFO, ("contact:", "encryption:")),
+        ("/encryptionkeys/", "Exposed encryption keys directory at /encryptionkeys/", Severity.HIGH, ("listing directory", "index of", ".pub", ".key")),
+        ("/rest/admin/application-configuration", "Unauthenticated application configuration exposed", Severity.MEDIUM, ('"config"', '"application"')),
+        ("/api/Users", "Unauthenticated user records endpoint exposed (/api/Users)", Severity.MEDIUM, ('"email"', '"data"')),
+    ]
+    for spath, stitle, ssev, markers in sensitive_probes:
+        sr = c.get(t.base + spath)
+        if sr is not None and sr.status == 200 and sr.text:
+            low_body = sr.text.lower()
+            if any(m in low_body for m in markers):
+                c.record(t.host, "exposed_endpoint", spath, "", "directory-listing")
+                sf = _mk(t, "directory-listing", stitle, ssev, DetectionStatus.DETECTED,
+                         Confidence.CONFIRMED, f"GET {spath} returned HTTP 200 with sensitive content without authentication.", spath,
+                         "sensitive endpoint marker matched")
+                sf.url = t.base + spath
+                out.append(sf)
     return out
