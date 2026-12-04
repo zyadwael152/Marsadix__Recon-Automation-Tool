@@ -75,6 +75,10 @@ SKILLS: List[Skill] = [
           "PortSwigger JWT attacks; HackTricks"),
     Skill("git-env-exposure", "Exposed .git / .env files", "custom", "git_env_exposure",
           "OWASP Testing Guide; HackTricks"),
+    Skill("graphql-introspection", "GraphQL introspection enabled", "custom", "git_env_exposure",
+          "PortSwigger GraphQL API vulnerabilities; HackTricks"),
+    Skill("js-secrets", "Hardcoded secrets and source maps in JS bundles", "custom", "git_env_exposure",
+          "OWASP Testing Guide (WSTG-INFO-05); SecretFinder"),
     # ---- enumeration skills: findings (info / low / medium) AND an inventory of what was seen ---------------
     Skill("security-headers", "Security headers and version-revealing headers", "custom", "missing_security_headers",
           "OWASP Secure Headers Project; OWASP Testing Guide (WSTG-CONF-07)", category="enumeration"),

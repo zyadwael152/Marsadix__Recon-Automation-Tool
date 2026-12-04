@@ -16,6 +16,7 @@ the network guard here, and `http.ProbeClient` checks both again before every si
 from __future__ import annotations
 
 import logging
+import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Set, Tuple
@@ -50,7 +51,7 @@ _STATIC_SUFFIXES = (".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gi
 # A GET to one of these can change state on some applications, so it is never probed.
 _STATE_CHANGING = ("delete", "remove", "logout", "signout", "reset", "checkout", "transfer",
                    "purchase", "register", "update", "create", "edit", "upload", "payment",
-                   "order", "approve", "cancel")
+                   "order", "approve", "cancel", "password", "change-password", "saveloginip")
 
 
 def _is_static_asset(path: str) -> bool:
@@ -88,7 +89,7 @@ def _probe_url(url: str) -> Optional[str]:
         return None                                  # the SPA shell: nothing to inject into
     if parts.query:
         return None                                  # already a parameterised target
-    if _is_static_asset(path) or _is_state_changing(path):
+    if _is_static_asset(path) or (_is_state_changing(path) and not path.lower().endswith("/login")):
         return None
     return url.split("#", 1)[0] + f"?{_probe_param_name(path)}=1"
 
@@ -137,6 +138,8 @@ def collect_targets(ctx, *, synthesize: bool = False,
         if not parts.query and w["kind"] == WebItemKind.JS_FILE.value:
             continue                              # a bundle is evidence for the secret scanner, not a target
         probe_parts = urlsplit(probe)
+        if any(seg.count(".") >= 2 or seg.endswith(".do") for seg in probe_parts.path.strip("/").split("/")):
+            continue
         names = tuple(sorted(k for k, _ in parse_qsl(probe_parts.query, keep_blank_values=True)))
         shape = (host, probe_parts.path, names)
         if shape not in shapes and per_host[host] < cap:
@@ -147,6 +150,7 @@ def collect_targets(ctx, *, synthesize: bool = False,
     if synthesize:
         log.info("injection targets: %d probe URL(s), at most %d per host (one parameter each)",
                  len(params), cap)
+
     return params, list(hosts.values())
 
 
@@ -170,6 +174,153 @@ def _run_jobs(client: ProbeClient, dns: DnsClient, jobs, workers: int):
     return findings, tested
 
 
+
+_JS_ROUTE_RE = re.compile(
+    r"""(?:"|'|`)(/(?:api|rest|graphql|v[12]|search|products?|users?|items?|orders?|feedbacks?|reviews?|track|profile|account|auth|admin|config)[A-Za-z0-9_./?&=-]*)(?:"|'|`)"""
+)
+_JS_PARAM_PATH_RE = re.compile(
+    r"""(?:"|'|`)(/[A-Za-z0-9_./-]+\\?[A-Za-z0-9_=&-]{1,120})(?:"|'|`)"""
+)
+
+
+def _fetch_js_text(url: str, timeout: float = 6.0) -> str:
+    try:
+        from urllib.request import urlopen, Request
+        req = Request(url, headers={"User-Agent": "Mozilla/5.0 Marsadix-JS-Extractor"})
+        with urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(2_500_000)
+            return raw.decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
+
+
+def _normalize_js_candidate(base: str, raw: str) -> Optional[str]:
+    # استبعاد أسماء متغيرات JS المضغوطة (مثل /SQ أو /a.number/t.do)
+    _clean_path = raw.split("?", 1)[0].split("#", 1)[0].strip("/")
+    if not _clean_path:
+        return None
+    if re.fullmatch(r"[A-Za-z]{1,2}", _clean_path):
+        return None
+    if any(seg.count(".") >= 2 or seg.endswith(".do") for seg in _clean_path.split("/")):
+        return None
+    clean = raw.strip()
+    if not clean.startswith("/") or any(ch.isspace() for ch in clean):
+        return None
+    if clean.startswith("//"):
+        return None
+    parts = urlsplit(clean)
+    path = parts.path or "/"
+    if path.endswith("/") and not parts.query:
+        return None
+    if _is_static_asset(path) or _is_state_changing(path):
+        return None
+    if parts.query:
+        # Fill blank query values like ?current= -> ?current=test
+        fixed_q = "&".join(
+            f"{k}={v if v else 'test'}" for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        )
+        return f"{base}{path}?{fixed_q}"
+    param = _probe_param_name(path)
+    return f"{base}{path}?{param}=test"
+
+
+def _discover_js_targets(ctx, existing_urls: Set[str], cap: int = 10) -> List[custom_skills.Target]:
+    """Extract candidate API/query endpoints and parameters from discovered JS bundles."""
+    out: List[custom_skills.Target] = []
+    seen_shapes: Set[tuple] = set()
+    js_urls: List[str] = []
+    bases: List[str] = []
+
+    try:
+        items = db.get_web_items(ctx.conn, ctx.scan.id)
+    except Exception:
+        items = []
+
+    for w in items:
+        u = w["url"]
+        if not u or not ctx.in_scope(u):
+            continue
+        parts = urlsplit(u)
+        if parts.scheme in ("http", "https") and parts.netloc:
+            b = f"{parts.scheme}://{parts.netloc}"
+            if b not in bases:
+                bases.append(b)
+        if w["kind"] == WebItemKind.JS_FILE.value or parts.path.lower().endswith((".js", ".mjs")):
+            if u not in js_urls:
+                js_urls.append(u)
+
+    if not bases and getattr(ctx, "target", None):
+        raw_t = str(ctx.target).strip()
+        cand_bases = [raw_t] if raw_t.startswith(("http://", "https://")) else [f"https://{raw_t}", f"http://{raw_t}"]
+        for b in cand_bases:
+            if ctx.in_scope(b) and b not in bases:
+                bases.append(b)
+
+    script_re = re.compile(r"""<script[^>]+src=["']([^"']+)["']""", re.I)
+    from urllib.parse import urljoin
+    for b in bases[:2]:
+        html_text = _fetch_js_text(b + "/")
+        for src in script_re.findall(html_text):
+            cand_js = urljoin(b + "/", src.strip())
+            if cand_js not in js_urls and ctx.in_scope(cand_js):
+                js_urls.append(cand_js)
+        for common_js in ("/main.js", "/runtime.js", "/polyfills.js"):
+            cand_js = f"{b}{common_js}"
+            if cand_js not in js_urls and ctx.in_scope(cand_js):
+                js_urls.append(cand_js)
+
+    raw_paths: List[str] = []
+    for js_url in js_urls[:12]:
+        content = _fetch_js_text(js_url)
+        if not content:
+            continue
+        for m in _JS_PARAM_PATH_RE.findall(content):
+            if m not in raw_paths:
+                raw_paths.append(m)
+        for m in _JS_ROUTE_RE.findall(content):
+            if m not in raw_paths:
+                raw_paths.append(m)
+
+    # إعطاء أولوية لمسارات الـ API و REST قبل المسارات العادية
+    raw_paths.sort(key=lambda x: (0 if any(k in x.lower() for k in ("/rest/", "/api/", "search", "redirect", "login")) else 1))
+    for b in bases[:2]:
+        for raw in raw_paths:
+            if len(out) >= cap:
+                break
+            full_url = _normalize_js_candidate(b, raw)
+            if not full_url:
+                continue
+            u_parts = urlsplit(full_url)
+            q_names = tuple(sorted(k for k, _ in parse_qsl(u_parts.query, keep_blank_values=True)))
+            shape = (u_parts.hostname or str(ctx.target), u_parts.path, q_names)
+            if full_url in existing_urls or shape in seen_shapes:
+                continue
+            if not ctx.in_scope(full_url):
+                continue
+            seen_shapes.add(shape)
+            existing_urls.add(full_url)
+            host = u_parts.hostname or str(ctx.target)
+            out.append(custom_skills.Target(ctx.scan.id, host, full_url, b))
+        if len(out) >= cap:
+            break
+
+    return out
+
+
+def _wait_for_hosts_ready(hosts: List[custom_skills.Target], max_wait: int = 18) -> None:
+    """Wait briefly if a target container is restarting right after heavy Nuclei traffic."""
+    import time, urllib.request
+    for h in hosts:
+        deadline = time.time() + max_wait
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(h.url, timeout=2) as r:
+                    if r.status < 500:
+                        break
+            except Exception:
+                time.sleep(1)
+
+
 def run(ctx, rate_limit: Optional[float] = None, timeout: float = 10,
         max_param_urls: int = MAX_PARAM_URLS_PER_HOST,
         request_budget: int = 0) -> Optional[dict]:
@@ -190,6 +341,7 @@ def run(ctx, rate_limit: Optional[float] = None, timeout: float = 10,
     params, hosts = collect_targets(ctx, synthesize=synthesize,
                                     max_param_urls=max_param_urls,
                                     request_budget=request_budget)
+    _wait_for_hosts_ready(hosts)
     domain = [custom_skills.Target(ctx.scan.id, ctx.target, "", "")] if ctx.in_scope(ctx.target) else []
     jobs = []
     for s in active:
@@ -199,6 +351,17 @@ def run(ctx, rate_limit: Optional[float] = None, timeout: float = 10,
             jobs += [(s.name, t) for t in hosts]
         elif s.name in DNS_SKILLS:
             jobs += [(s.name, t) for t in domain]
+    if synthesize:
+        _existing = {t.url for _, t in jobs if getattr(t, "url", None)}
+        _js_targets = _discover_js_targets(ctx, _existing, cap=max(6, min(12, max_param_urls)))
+        if _js_targets:
+            log.info("js-extracted injection targets: %d candidate URL(s)", len(_js_targets))
+            for _s in active:
+                if _s.name in PARAM_SKILLS:
+                    jobs += [(_s.name, _jt) for _jt in _js_targets]
+
+
+
     if not jobs:
         return None
 
