@@ -1,0 +1,34 @@
+# Marsadix CT monitor -- lightweight image (Python only).
+#
+# `marsadix ct-monitor` only needs Python + the `websockets` package. It does NOT
+# call subfinder/nmap/nuclei etc., so this image skips scripts/install-tools.sh
+# (the main Dockerfile) and builds in seconds instead of many minutes.
+#
+# Used by docker-compose.yml:   docker compose up -d --build
+
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /opt/marsadix
+
+# Install the package (deps: websockets, packaging -- see pyproject.toml)
+COPY pyproject.toml README.md ./
+COPY marsadix marsadix
+RUN pip install --no-cache-dir .
+
+COPY docker/ct-entrypoint.sh /usr/local/bin/ct-entrypoint.sh
+RUN chmod +x /usr/local/bin/ct-entrypoint.sh
+
+# Unprivileged user; /data holds <domain>_ct_assets.txt (hosts already reported)
+RUN useradd --system --create-home --home-dir /home/marsadix marsadix \
+    && mkdir -p /data/output \
+    && chown -R marsadix:marsadix /data /home/marsadix
+WORKDIR /data
+VOLUME ["/data"]
+USER marsadix
+
+ENV MARSADIX_OUTPUT_DIR=/data/output
+
+ENTRYPOINT ["/usr/local/bin/ct-entrypoint.sh"]
