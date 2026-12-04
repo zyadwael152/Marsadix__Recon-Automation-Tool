@@ -138,6 +138,7 @@ class ProbeClient:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError:
             return None
+        infos.sort(key=lambda info: 0 if info[0] == socket.AF_INET else 1)
         for info in infos:
             ip = info[4][0]
             if self.allow_private or netguard.blocked_reason(ip, self.scope) is None:
@@ -173,10 +174,13 @@ class ProbeClient:
                             time.monotonic() - start, truncated=len(body) > self.max_body, url=url)
         except socket.timeout:
             return Response(0, [], b"", time.monotonic() - start, timed_out=True, url=url)
-        except (OSError, http.client.HTTPException, ssl.SSLError, UnicodeError):
-            # UnicodeError: a header value http.client cannot encode. The request never
-            # went out, so it counts as a failure like a refused connection.
+        except (OSError, http.client.HTTPException, ssl.SSLError, UnicodeError) as exc:
             with self._lock:
+                if self.failures == 0:
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "ProbeClient first failure on %s (%s:%s): %r", url, ip, port, exc
+                    )
                 self.failures += 1
             return None
         finally:

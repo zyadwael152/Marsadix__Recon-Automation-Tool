@@ -462,7 +462,9 @@ async def run_katana(urls: List[str], rate_limit: Optional[int] = None,
 
     try:
         process = await asyncio.create_subprocess_exec(
-            "katana", "-silent", "-jc", "-d", "2",
+            "katana", "-silent", "-jc", "-jsl", "-kf", "all", "-d", "2",
+            "-ct", "25", "-c", "5",
+            "-ef", "css,png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,mp4,webm,pdf",
             # Stay on each seed's OWN host. katana's default (-fs rdn) follows links to
             # ANY subdomain of the root domain, including hosts the scope file excludes
             # (!admin.example.com) - and the request is sent before we can filter.

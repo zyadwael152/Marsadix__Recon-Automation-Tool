@@ -39,6 +39,35 @@ from .services import port_name
 logger = logging.getLogger(__name__)
 
 
+def _python_tcp_fallback(ips: list, timeout: float = 1.0) -> dict:
+    """Fast concurrent TCP connect scan for common web/service ports when naabu is absent."""
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    common_ports = [
+        21, 22, 25, 53, 80, 110, 143, 443, 445, 993, 995,
+        1433, 3000, 3001, 3306, 3389, 5000, 5432, 6379,
+        8000, 8008, 8080, 8081, 8443, 8888, 9000, 9090, 27017,
+    ]
+    found = {}
+
+    def _check(ip_port):
+        ip, port = ip_port
+        try:
+            with socket.create_connection((ip, port), timeout=min(timeout, 1.0)):
+                return ip, port
+        except OSError:
+            return None
+
+    tasks = [(ip, p) for ip in ips for p in common_ports]
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        for res in pool.map(_check, tasks):
+            if res:
+                ip, port = res
+                found.setdefault(ip, {"ip": ip, "ports": []})["ports"].append(port)
+    return found
+
+
 def _valid_ip(value) -> Optional[str]:
     """
     The IP comes out of a tool's JSON and is later passed to nmap as a command
@@ -98,9 +127,9 @@ def run(ctx, *args, **kwargs) -> dict:
     unique_ips = sorted(set(host_ip.values()))          # one scan per address, however many names share it
     try:
         found = run_naabu(unique_ips, rate, timeout)
-    except ToolNotFound as e:
-        logger.warning("[-] Ports stage skipped: %s", e)
-        return {"skipped": str(e)}
+    except ToolNotFound:
+        logger.info("[*] naabu not found; running built-in Python TCP port scan fallback...")
+        found = _python_tcp_fallback(unique_ips, timeout)
 
     # naabu answers by the IP it was given (it prints no "host" key for an IP input)
     ports_by_ip: dict = {}

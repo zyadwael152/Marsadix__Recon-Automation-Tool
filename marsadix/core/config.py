@@ -90,7 +90,7 @@ class Config:
     dns_rate_limit: int = 0        # DNS queries/second; 0 = the tool's own default
     max_permutations: int = 20000  # cap on generated permutation candidates
     bruteforce_wordlist: str = ""  # path; "" = the small built-in list
-    resolvers_file: str = ""       # path to a validated resolver list; "" = built-in public ones
+    resolvers_file: str = "resolvers.txt" if __import__("os").path.exists("resolvers.txt") else ""
 
     # CVE sources
     nvd_api_key: str = field(default="", repr=False)
