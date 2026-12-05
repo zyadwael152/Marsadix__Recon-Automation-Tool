@@ -7,6 +7,18 @@
 # Compose reads .env in this folder automatically for the ${...} values below.
 
 services:
+  # Full tool: normally via `marsadix scan example.com` (bin/marsadix wrapper), or
+  #   docker compose run --rm marsadix scan example.com
+  marsadix:
+    build: .
+    image: marsadix
+    profiles: ["cli"]          # not started by a plain `docker compose up`
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/data          # database + reports appear in <repo>/data on your machine
+
   certstream:
     # Self-hosted CertStream server. Its default "/" endpoint is the "lite" stream,
     # which carries data.leaf_cert.all_domains -- exactly what ct_monitor.py reads.

@@ -21,3 +21,6 @@ outputs/
 *.log
 nuclei_*.txt
 juice-scope.txt
+
+# Docker results (bin/marsadix)
+data/

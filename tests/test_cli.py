@@ -221,7 +221,7 @@ def test_snapshots_lists_scans(tmp_path, capsys):
 def ct_calls(monkeypatch):
     calls = []
 
-    async def fake_monitor(target, output_file=None):
+    async def fake_monitor(target, output_file=None, **_kw):
         calls.append({"target": target, "out": output_file})
     monkeypatch.setattr("marsadix.recon.ct_monitor.monitor_ct_logs", fake_monitor)
     return calls

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# `marsadix ...` on the host -> runs the full Docker image. Results land in <repo>/data/.
+set -eu
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do                       # follow the symlink made by install-cli.sh
+  dir="$(cd -P "$(dirname "$src")" && pwd)"; src="$(readlink "$src")"
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+repo="$(cd -P "$(dirname "$src")/.." && pwd)"
+if ! command -v docker >/dev/null 2>&1; then echo "marsadix: Docker is not installed" >&2; exit 127; fi
+mkdir -p "$repo/data/output"                  # created by YOU, so the files belong to you
+exec docker compose -f "$repo/docker-compose.yml" run --rm marsadix "$@"

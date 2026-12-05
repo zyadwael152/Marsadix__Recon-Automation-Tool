@@ -73,16 +73,16 @@ def _new_hosts_from_message(data, domain: str, seen: set) -> list:
     return out
 
 
-async def _alert_new_host(host: str) -> None:
+async def _alert_new_host(host: str, settings=None) -> None:
     """Instant Discord + Telegram alert. Runs in a thread so the websocket is never blocked; never raises."""
     try:
         from ..alerts.asset_alerts import notify_asset
-        await asyncio.to_thread(notify_asset, "new_asset", host, "Found via Certificate Transparency logs")
+        await asyncio.to_thread(notify_asset, "new_asset", host, "Found via Certificate Transparency logs", settings)
     except Exception as e:
         logger.warning("[-] Could not send CT alert for %s: %s", host, e)
 
 
-async def monitor_ct_logs(domain: str, output_file: Optional[str] = None):
+async def monitor_ct_logs(domain: str, output_file: Optional[str] = None, settings=None):
     """Continuously monitor CT logs, reconnect iteratively, and write each host once."""
     try:
         import websockets
@@ -123,7 +123,7 @@ async def monitor_ct_logs(domain: str, output_file: Optional[str] = None):
 
                     for host in _new_hosts_from_message(data, domain, seen):
                         logger.info("[+] New CT asset: %s", host)
-                        await _alert_new_host(host)
+                        await _alert_new_host(host, settings)
                         if output_file:
                             try:
                                 with open(output_file, "a", encoding="utf-8") as f:

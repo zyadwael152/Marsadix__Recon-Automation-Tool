@@ -265,7 +265,9 @@ def cmd_ct_monitor(a, cfg: Config) -> int:
     out_file = os.path.join(cfg.output_dir, f"{target}_ct_assets.txt")
 
     try:
-        asyncio.run(monitor_ct_logs(target, output_file=out_file))
+        from marsadix.alerts.settings import AlertSettings
+        asyncio.run(monitor_ct_logs(target, output_file=out_file,
+                                    settings=AlertSettings.from_env(config=cfg)))
     except KeyboardInterrupt:
         print("\ninterrupted", file=sys.stderr)
     return 0
