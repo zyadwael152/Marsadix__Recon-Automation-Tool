@@ -150,56 +150,102 @@ Each scan is stored, and Marsadix compares it with previous ones to answer: *wha
 
 Marsadix is a command-line tool, designed to run in terminals, scripts and automation pipelines. The commands below are **implemented and working today**; a command whose underlying module isn't written yet (see [Roadmap](#️-roadmap)) reports that explicitly instead of silently doing nothing.
 
+Run `marsadix <command> -h` for the full options of any command. Examples use `example.com`: only scan targets you are authorized to test.
+
+> **Using the Docker setup?** The commands are exactly the same. Files you pass in or get out live in `data/` on your machine and appear to the tool as `/data` (the working folder), so put `scope.txt` in `data/` and use `--scope scope.txt`. Use `--no-open` with `graph` (there is no browser inside the container). `marsadix web-recon ...` runs `marsadix-web-recon`.
+
+### Global options (before the command)
+
+| Option | Meaning |
+|---|---|
+| `-v`, `--verbose` | debug logging |
+| `--config FILE` | path to a `config.toml` |
+| `--db FILE` | SQLite file (overrides the config) |
+| `--no-banner` | do not print the startup banner |
+
+### Scan and discovery
+
 ```bash
-# Run a scope-checked scan on an authorized domain
-marsadix scan example.com --scope scope.txt
-
-# Compare the latest scan with the previous one (or two specific scan IDs)
-marsadix diff example.com
-marsadix diff example.com --old 3 --new 7
-
-# Generate the HTML + JSON report for the latest completed scan
-marsadix report example.com --out output
-# ...or any of: html json csv sarif pdf both(default) all
-marsadix report example.com --format sarif --out output
-
-# Everything known about one host / how attack paths changed scan over scan
-marsadix investigate example.com api.example.com
-marsadix timemachine example.com --last 5
-
-# Which detection skills exist and which are active
-marsadix skills --mode full
-
-# Numbers instead of claims: subfinder alone vs Marsadix; detection rate on a lab target
-marsadix benchmark recon example.com --out recon_bench.json
-marsadix benchmark detection dvwa.lab --truth benchmarks/truth/dvwa.example.json
-
-# Show the stored knowledge graph / list every scan of a target
-marsadix graph example.com
-marsadix snapshots example.com
+# Scope-checked scan (default: target + its subdomains, passive mode)
+marsadix scan example.com
+marsadix scan example.com --scope scope.txt --mode active --depth 2 --rate 10
+marsadix scan lab.local --port 3000            # web service not on 80/443 (e.g. Juice Shop)
+marsadix scan lab.local --mode active --allow-injection   # explicit opt-in for XSS/SQLi/SSTI probes
 
 # Standalone web-surface pipeline (archived URLs, crawling, JS endpoints) on an existing scan
 marsadix-web-recon run example.com --scope scope.txt --mode active
+marsadix-web-recon discover example.com        # also: doctor, normalize
+```
 
-# Stream Certificate Transparency logs for new subdomains
+| `scan` option | Meaning |
+|---|---|
+| `--scope FILE` | scope file (default: the target and its subdomains) |
+| `--mode passive\|active` | passive (default) or active checks |
+| `--depth N` | recursion depth limit |
+| `--rate N` | requests per second |
+| `--port N` | web service listens on port N instead of 80/443 |
+| `--allow-injection` | opt in to injection-style probes (XSS/SQLi/SSTI) |
+
+### History, comparison and reports
+
+```bash
+marsadix snapshots example.com                 # every scan of a target, as a timeline
+marsadix diff example.com                      # latest scan vs the previous one
+marsadix diff example.com --old 3 --new 7      # two specific scan IDs
+marsadix timemachine example.com --last 5      # how attack paths changed scan over scan (--json)
+marsadix report example.com                    # HTML + JSON report of the latest scan
+marsadix report example.com --format sarif --out output   # html json csv sarif pdf both(default) all
+marsadix report example.com --scan-id 4        # a specific scan
+```
+
+### Investigation and analysis
+
+```bash
+marsadix investigate example.com api.example.com   # everything known about one host (--scan-id N)
+marsadix graph example.com                     # knowledge graph summary + interactive HTML page
+marsadix graph example.com --no-open --no-html # no browser / text only (--out FILE, --scan-id N)
+marsadix risk --top 10                         # context-aware risk + Top-N remediation list (--json)
+marsadix patterns --min-severity medium        # passive misconfiguration patterns from stored data (--no-persist, --json)
+marsadix attack-surface --target example.com   # attack-surface score, 100 = healthiest (--history N, --no-record, --json)
+```
+
+### Remediation database
+
+```bash
+marsadix remediation seed                      # load the built-in fixes
+marsadix remediation list --type cwe           # types: skill template keyword cve cwe owasp product
+marsadix remediation search xss
+marsadix remediation add --type cwe --value CWE-79 --title "XSS" --fix "Encode output" --effort low --priority 2
+marsadix remediation delete 12
+```
+
+### Monitoring (CVE and Certificate Transparency)
+
+```bash
+# CVE monitor: checks new CVEs against stored technologies and alerts
+marsadix monitor --dry-run                     # one cycle, sends nothing
+marsadix monitor --once                        # one cycle, sends alerts
+marsadix monitor                               # repeats every --interval-hours (default 0.5 = 30 min)
+marsadix monitor --since 2026-01-01 --all --no-alerts --channel discord   # more options
+
+# CT monitor: stream Certificate Transparency logs for new subdomains
 marsadix ct-monitor example.com
 
-# Check new CVEs against stored technologies and send alerts
-marsadix monitor --dry-run           # one cycle, sends nothing
-marsadix monitor --once              # one cycle, sends alerts
-marsadix monitor                     # repeat every --interval-hours (default 0.5 = 30 minutes)
-
-# Run the CVE monitor and the CT monitor in the background
-marsadix monitor start               # every target in the database
-marsadix monitor start 0xnull.site   # one target's CT logs only
+# Both in the background (source installs; with Docker use the foreground commands above)
+marsadix monitor start                         # every target in the database
+marsadix monitor start example.com             # one target's CT logs only
 marsadix monitor status
 marsadix monitor stop
+```
 
-# Check whether hosts fall inside an authorized scope file
-marsadix scope scope.txt dev.example.com api.example.com
+### Tools, scope and measurements
 
-# Check which external tools (subfinder, nmap, nuclei...) are installed
-marsadix doctor
+```bash
+marsadix doctor                                # which external tools (subfinder, nmap, nuclei...) are installed
+marsadix scope scope.txt dev.example.com api.example.com   # are these hosts inside the authorized scope?
+marsadix skills --mode active                  # detection skills: which exist, which are active
+marsadix benchmark recon example.com --out recon_bench.json              # subfinder alone vs Marsadix
+marsadix benchmark detection dvwa.lab --truth benchmarks/truth/dvwa.example.json   # detection rate on a lab target
 ```
 
 Every scan is scope-checked before anything runs, is stored so it can be diffed against later scans, and automatically raises an alert the moment a new subdomain or newly opened port appears (deduplicated, so re-running never re-sends the same alert).
@@ -344,18 +390,24 @@ Optional: `cp .env.example .env` for Discord/Telegram alerts and API keys (see [
 
 After you change the code, rebuild once: `docker compose build marsadix`.
 
-**CT monitor in Docker (new-subdomain alerts):** a self-hosted CertStream server plus one monitor per domain.
+**CT monitor (new-subdomain alerts):** just give the domain in the command. The bundled CertStream server is started and stopped for you.
 
 ```bash
-cp .env.example .env
-# edit .env and set the domains to watch, comma separated, authorized domains only:
-#   CT_DOMAINS=example.com,example.org
+marsadix ct-monitor example.com                # Ctrl+C to stop
+```
+
+New subdomains are printed as `[+] New CT asset: ...` and saved in `data/output/example.com_ct_assets.txt` (already-reported hosts are not repeated). Discord/Telegram alerts work if you set them in `.env`.
+
+Want it always on, for several domains, in the background? Use the compose service instead:
+
+```bash
+cp .env.example .env                           # then set CT_DOMAINS=example.com,example.org
 docker compose --profile ct up -d --build
-docker compose logs -f ct-monitor              # shows "[+] New CT asset: ..." for each new subdomain
+docker compose logs -f ct-monitor
 docker compose --profile ct down               # stop it
 ```
 
-`CT_DOMAINS` takes bare root domains (`example.com`, no `https://`, no `www.`, no `*.`); subdomains are found automatically. Already-reported hosts are remembered across restarts.
+`CT_DOMAINS` takes bare root domains (`example.com`, no `https://`, `www.` or `*.`), comma separated, authorized domains only. Subdomains are found automatically.
 
 **From source** (for development — see [`TEAM_GUIDE.md`](TEAM_GUIDE.md) for the full step-by-step, including installing the external recon tools):
 

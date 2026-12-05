@@ -9,4 +9,25 @@ done
 repo="$(cd -P "$(dirname "$src")/.." && pwd)"
 if ! command -v docker >/dev/null 2>&1; then echo "marsadix: Docker is not installed" >&2; exit 127; fi
 mkdir -p "$repo/data/output"                  # created by YOU, so the files belong to you
-exec docker compose -f "$repo/docker-compose.yml" run --rm marsadix "$@"
+compose=(docker compose -f "$repo/docker-compose.yml")
+
+# `marsadix web-recon ...` = the separate marsadix-web-recon tool (same image)
+if [ "${1:-}" = "web-recon" ]; then
+  shift
+  exec "${compose[@]}" run --rm --entrypoint marsadix-web-recon marsadix \
+       --db /data/marsadix.db --output-dir /data/output "$@"
+fi
+
+# `marsadix ct-monitor <domain>` needs a CertStream server: start the bundled one
+# automatically, and stop it again when the monitor ends (Ctrl+C).
+for a in "$@"; do
+  if [ "$a" = "ct-monitor" ]; then
+    "${compose[@]}" --profile ct up -d certstream
+    trap '"${compose[@]}" --profile ct stop certstream >/dev/null 2>&1 || true' EXIT
+    sleep 2
+    "${compose[@]}" run --rm -e CERTSTREAM_URL=ws://certstream:8080/ marsadix "$@"
+    exit $?
+  fi
+done
+
+exec "${compose[@]}" run --rm marsadix "$@"
