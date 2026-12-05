@@ -125,6 +125,21 @@ def run(ctx) -> dict:
     out = _run_nuclei_stage(ctx)
     if not ctx.allows("active"):
         return out                                   # passive: nothing may touch the target
+    import time, urllib.request
+    time.sleep(2)
+    for _u in _targets(ctx)[:2]:
+        if _u.startswith(("http://", "https://")):
+            _deadline = time.time() + 20
+            while time.time() < _deadline:
+                try:
+                    _t0 = time.monotonic()
+                    with urllib.request.urlopen(_u, timeout=3) as _r:
+                        _ = _r.read(64)
+                    if (time.monotonic() - _t0) < 0.6:
+                        break
+                except Exception:
+                    pass
+                time.sleep(1)
     cfg = ASMConfig.from_runtime(ctx.config)
     custom = run_custom(ctx, rate_limit=cfg.rate_limit, timeout=cfg.request_timeout,
                         max_param_urls=cfg.probe_max_paths,

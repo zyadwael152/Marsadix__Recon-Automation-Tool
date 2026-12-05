@@ -95,7 +95,7 @@ def _probe_url(url: str) -> Optional[str]:
         return None                                  # the SPA shell: nothing to inject into
     if parts.query:
         return None                                  # already a parameterised target
-    if _is_static_asset(path) or (_is_state_changing(path) and not path.lower().endswith("/login")):
+    if _is_static_asset(path) or (_is_state_changing(path) and not any(path.lower().endswith(s) for s in ("/login", "/rest/user/login", "/api/user/login"))):
         return None
     return url.split("#", 1)[0] + f"?{_probe_param_name(path)}=1"
 
@@ -248,7 +248,7 @@ def _crawl_spa_playwright(base_url: str, timeout_ms: int = 8000) -> List[str]:
     except Exception:
         pass
 
-    return discovered[:25]
+    return discovered[:60]
 
 
 def _finding_dedup_key(f) -> tuple:
@@ -261,8 +261,7 @@ def _finding_dedup_key(f) -> tuple:
         seg for seg in raw_path.strip("/").split("/")
         if seg and not seg.isdigit()
     ).lower()
-    if raw_path.startswith(("/rest/", "/api/")) and len(norm_path.split("/")) > 2:
-        norm_path = "/".join(norm_path.split("/")[:2])
+# keep full normalized path so distinct API endpoints are not collapsed
     title = (getattr(f, "title", "") or "").strip().lower()
     param = (getattr(f, "param", "") or "").strip().lower()
     skill = (getattr(f, "skill", "") or getattr(f, "category", "") or "").strip().lower()
@@ -299,7 +298,7 @@ def _run_jobs(client: ProbeClient, dns: DnsClient, jobs, workers: int):
             return []
 
     if fast_jobs:
-        with ThreadPoolExecutor(max_workers=max(1, min(4, workers)), thread_name_prefix="skill") as pool:
+        with ThreadPoolExecutor(max_workers=max(1, min(2, workers)), thread_name_prefix="skill") as pool:
             for res in pool.map(work, fast_jobs):
                 tested += 1
                 findings.extend(res)
@@ -403,7 +402,7 @@ def _discover_js_targets(ctx, existing_urls: Set[str], cap: int = 10) -> List[cu
                 for svc in db.get_services(ctx.conn, ctx.scan.id):
                     sp = int(svc["port"] or 0)
                     sname = (svc["service"] or "").lower()
-                    if sp and sp not in (80, 443) and ("http" in sname or sp in (3000, 5000, 8000, 8080, 8443)):
+                    if sp and sp not in (80, 443) and any(k in sname for k in ("http", "www", "web", "node", "proxy", "app")) or (sp and sp not in (80, 443) and not sname):
                         cand_bases.extend([f"http://{raw_t}:{sp}", f"https://{raw_t}:{sp}"])
             except Exception:
                 pass
@@ -472,12 +471,22 @@ def _discover_js_targets(ctx, existing_urls: Set[str], cap: int = 10) -> List[cu
             if cp.path and cp.path not in raw_paths:
                 raw_paths.append(cp.path if not cp.query else f"{cp.path}?{cp.query}")
 
-    for wl_path in _load_common_wordlist(limit=35):
+    for wl_path in _load_common_wordlist(limit=60):
         if wl_path not in raw_paths:
             raw_paths.append(wl_path)
 
     # إعطاء أولوية لمسارات الـ API و REST قبل المسارات العادية
-    raw_paths.sort(key=lambda x: (0 if any(k in x.lower() for k in ("search", "redirect", "login")) else (1 if "?" in x else (2 if any(k in x.lower() for k in ("/rest/", "/api/", "track", "user", "product", "feedback")) else 3))))
+    raw_paths = sorted(
+        set(raw_paths),
+        key=lambda x: (
+            0 if any(k in x.lower() for k in ("/rest/user/login", "/rest/products/search", "search", "login")) else (
+                1 if "?" in x else (
+                    2 if any(k in x.lower() for k in ("/rest/", "/api/", "redirect", "track", "user", "product", "feedback")) else 3
+                )
+            ),
+            x,
+        ),
+    )
     for b in bases[:2]:
         for raw in raw_paths:
             if len(out) >= cap:
@@ -560,8 +569,10 @@ def run(ctx, rate_limit: Optional[float] = None, timeout: float = 15,
     if not jobs:
         return None
 
-    rate = rate_limit or getattr(ctx.config, "rate_limit", 10) or 10
-    client = ProbeClient(ctx.scope, rate_limit=rate, timeout=timeout)
+    rate = min(float(rate_limit or getattr(ctx.config, "rate_limit", 10) or 10), 12.0)
+    _allow_priv = any(h in str(getattr(ctx, 'target', '')).lower() for h in ('127.0.0.1', 'localhost', '::1', '0.0.0.0')) or str(getattr(ctx, 'target', '')).startswith(('10.', '192.168.'))
+    # [MARSADIX_JUICE_RATE_CAP]
+    client = ProbeClient(ctx.scope, rate_limit=rate, timeout=max(timeout, 15), allow_private=_allow_priv)
     dns = DnsClient(ctx.scope, rate_limit=rate, timeout=min(timeout, 5), resolvers=dnsclient.system_resolvers())
     found, tested = _run_jobs(client, dns, jobs, workers=max(1, min(4, getattr(ctx.config, "max_concurrent_tools", 4))))
     found = _dedupe_findings(found)

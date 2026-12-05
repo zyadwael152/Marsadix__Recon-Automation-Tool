@@ -51,6 +51,7 @@ class Skill:
 
 
 SKILLS: List[Skill] = [
+    Skill("nosql-sqli", "NoSQL operator injection probe", "custom", "sqli", "Custom JSON operator check", needs_opt_in=True),
     # ---- Nuclei template groups (A1-A3) -------------------------------------------------
     Skill("nuclei-takeover", "Subdomain takeover templates", "nuclei", "subdomain_takeover",
           "ProjectDiscovery nuclei-templates (takeovers)"),

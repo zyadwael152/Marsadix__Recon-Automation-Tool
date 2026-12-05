@@ -146,7 +146,7 @@ class ProbeClient:
         return None
 
     def request(self, url: str, method: str = "GET", headers: Optional[Dict[str, str]] = None,
-                timeout: Optional[float] = None) -> Optional[Response]:
+                timeout: Optional[float] = None, body: Optional[bytes] = None) -> Optional[Response]:
         """None = refused (scope / network guard) or the connection failed."""
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -167,7 +167,7 @@ class ProbeClient:
         conn = _Pinned(parts.hostname, port, ip, t, self._tls if parts.scheme == "https" else None)
         start = time.monotonic()
         try:
-            conn.request(method, target, headers=hdrs)
+            conn.request(method, target, body=body, headers=hdrs)
             resp = conn.getresponse()
             body = resp.read(self.max_body + 1)
             return Response(resp.status, resp.getheaders(), body[:self.max_body],
