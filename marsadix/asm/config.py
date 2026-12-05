@@ -50,8 +50,8 @@ class ASMConfig:
     # Injection skills: how many paths one host may have probed, and the request budget that
     # bounds it. One injection point costs 18 requests (measured: sqli 11, ssti 5, xss 1,
     # crlf 1, open-redirect 0), so the budget is turned into a path cap when targets are chosen.
-    probe_max_paths: int = 25
-    probe_request_budget: int = 800
+    probe_max_paths: int = 50
+    probe_request_budget: int = 1600
 
     @classmethod
     def from_runtime(cls, runtime=None) -> "ASMConfig":
