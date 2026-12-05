@@ -1,8 +1,11 @@
-# Marsadix CT monitor: self-hosted CertStream server + ct-monitor.
+# Marsadix in Docker. Two independent things live here:
 #
-#   1. cp .env.example .env     and set at least CT_DOMAINS (see bottom of .env.example)
-#   2. docker compose up -d --build
-#   3. docker compose logs -f ct-monitor
+#   A) The full tool (every recon tool pre-installed):   marsadix scan example.com
+#      -> see bin/marsadix; nothing in .env is required.
+#   B) The CT monitor (self-hosted CertStream server + ct-monitor):
+#        1. cp .env.example .env     and set CT_DOMAINS (see bottom of .env.example)
+#        2. docker compose --profile ct up -d --build
+#        3. docker compose logs -f ct-monitor
 #
 # Compose reads .env in this folder automatically for the ${...} values below.
 
@@ -20,6 +23,7 @@ services:
       - ./data:/data          # database + reports appear in <repo>/data on your machine
 
   certstream:
+    profiles: ["ct"]           # only started with `--profile ct`
     # Self-hosted CertStream server. Its default "/" endpoint is the "lite" stream,
     # which carries data.leaf_cert.all_domains -- exactly what ct_monitor.py reads.
     image: 0rickyy0/certstream-server-go:v1.9.0
@@ -30,6 +34,7 @@ services:
     #   - "127.0.0.1:8080:8080"
 
   ct-monitor:
+    profiles: ["ct"]
     build:
       context: .
       dockerfile: Dockerfile.ct-monitor
@@ -41,7 +46,7 @@ services:
       # Must be a REAL environment variable: Marsadix does not read CERTSTREAM_URL
       # (or the alert settings, for ct-monitor) from the .env file itself.
       CERTSTREAM_URL: ws://certstream:8080/
-      CT_DOMAINS: ${CT_DOMAINS:?Set CT_DOMAINS in .env, e.g. CT_DOMAINS=example.com,example.org}
+      CT_DOMAINS: ${CT_DOMAINS:-}   # required for ct-monitor; the entrypoint stops with a clear error if empty
       # Instant alerts for each new subdomain (leave empty to skip a channel)
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}

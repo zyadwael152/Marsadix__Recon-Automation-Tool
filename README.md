@@ -296,7 +296,7 @@ The differences this project aims for are the combination of recursive recon wit
 - **Version detection often fails behind a CDN**, so CVE matching for those assets stays low-confidence. The alert says "version not detected - low confidence, verify manually" instead of guessing.
 - **Origin-IP discovery is heuristic** (`marsadix/recon/origin.py`): candidates only, never authoritative.
 - **No public email collection yet.**
-- **The CT monitor needs a CertStream server.** `CERTSTREAM_URL` in `.env` (default `ws://localhost:8080/`) points at a self-hosted certstream-server-go. With no server reachable, each CT monitor stops after 5 failed reconnects instead of looping forever.
+- **The CT monitor needs a CertStream server.** `CERTSTREAM_URL` (default `ws://localhost:8080/`) points at a self-hosted certstream-server-go; the Docker setup above already starts one and sets it for you. Outside Docker, export it as a real environment variable, `.env` is not read for it. With no server reachable, each CT monitor stops after 5 failed reconnects instead of looping forever.
 - **whatweb is the slowest web-stage step** on large targets. `whatweb_threads` and `whatweb_chunk` in `config.toml` control how many URLs it runs at once and how many go to one process.
 
 ## 🧪 Testing & evaluation
@@ -314,14 +314,48 @@ The project plan includes benchmarking selected existing tools on the same autho
 
 ## 🚀 Getting started
 
-**Docker (fastest, every tool pre-installed):**
+**Docker (fastest, every tool pre-installed, nothing else to set up):**
+
+You only need [Docker](https://www.docker.com/) (Docker Desktop on Windows/macOS, Docker Engine + Compose on Linux).
 
 ```bash
-docker build -t marsadix .
-docker run --rm -v marsadix-data:/data marsadix doctor
-docker run --rm -v marsadix-data:/data marsadix scan example.com
-docker run --rm -v marsadix-data:/data marsadix report example.com --out /data/output
+git clone https://github.com/zyadwael152/Marsadix__Recon-Automation-Tool.git
+cd Marsadix__Recon-Automation-Tool
+
+# 1. One-time: make the `marsadix` command available everywhere
+sudo ./scripts/install-cli.sh                  # Linux / macOS / WSL
+powershell -File scripts\install-cli.ps1       # Windows (then open a NEW terminal)
+# (or skip this and run ./bin/marsadix  /  bin\marsadix  from this folder)
+
+# 2. Use it. The FIRST run builds the image (compiles every tool: ~10-20 min, once).
+marsadix doctor                                # every external tool should show as installed
+marsadix scan example.com                      # only domains you are authorized to test
+marsadix report example.com
 ```
+
+Everything Marsadix produces is saved **on your machine**, in this folder:
+
+| Path | What it is |
+|---|---|
+| `data/output/` | reports and scan output files |
+| `data/marsadix.db` | the scan database (history, diffs, knowledge graph) |
+
+Optional: `cp .env.example .env` for Discord/Telegram alerts and API keys (see [API keys and secrets](#-api-keys-and-secrets)). The tool works without it.
+
+After you change the code, rebuild once: `docker compose build marsadix`.
+
+**CT monitor in Docker (new-subdomain alerts):** a self-hosted CertStream server plus one monitor per domain.
+
+```bash
+cp .env.example .env
+# edit .env and set the domains to watch, comma separated, authorized domains only:
+#   CT_DOMAINS=example.com,example.org
+docker compose --profile ct up -d --build
+docker compose logs -f ct-monitor              # shows "[+] New CT asset: ..." for each new subdomain
+docker compose --profile ct down               # stop it
+```
+
+`CT_DOMAINS` takes bare root domains (`example.com`, no `https://`, no `www.`, no `*.`); subdomains are found automatically. Already-reported hosts are remembered across restarts.
 
 **From source** (for development — see [`TEAM_GUIDE.md`](TEAM_GUIDE.md) for the full step-by-step, including installing the external recon tools):
 
@@ -337,7 +371,7 @@ marsadix monitor start      # CVE + CT monitoring in the background (CT needs CE
 
 ## 🔑 API keys and secrets
 
-- **Where:** in a `.env` file next to where you run Marsadix (`cp .env.example .env`), or as real environment variables (CI, `docker run --env-file .env`). **Never** in `config.toml`, the code, or git. `.env` is git-ignored.
+- **Where:** in a `.env` file next to where you run Marsadix (`cp .env.example .env`), or as real environment variables (CI, `docker compose` (reads `.env`)). **Never** in `config.toml`, the code, or git. `.env` is git-ignored.
 - **CT monitor:** `CERTSTREAM_URL` is not a secret, it is the websocket address of a certstream server (default `ws://localhost:8080/`).
 - **Key formats:** The keys are the plain key value. A 401/403 in the log means the provider rejected the key or your plan does not include the requested API; a 429 means rate limited.
 - **How the code gets them:** `core/config.py` reads them once into the `Config` object inside the Marsadix process. Real environment variables win over `.env`. A key left empty means that source is skipped, never an error.
